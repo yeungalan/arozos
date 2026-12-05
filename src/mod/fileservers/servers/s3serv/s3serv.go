@@ -34,7 +34,7 @@ const (
 type ManagerOption struct {
 	Hostname  string
 	Sysdb     *database.Database
-	SecretDir string //Holds the key that seals the secrets of access keys
+	SecretDir string //Holds the key that seals the secrets of access keys, and the bucket settings
 	StageDir  string //Multipart uploads in progress
 	Upnp      *upnp.UPnPClient
 	//CertFile and KeyFile are the TLS certificate of ArozOS. HTTPS can be
@@ -72,6 +72,7 @@ type AdminConfig struct {
 	Running       bool
 	Port          int
 	Region        string
+	Domain        string //Virtual hosted style: buckets at <bucket>.<domain>
 	AllowPublic   bool
 	ReadOnly      bool
 	UseTrash      bool
@@ -88,6 +89,7 @@ type UserStatus struct {
 	Port     int
 	TLS      bool
 	Region   string
+	Domain   string
 	Username string
 	ReadOnly bool
 	UseTrash bool
@@ -96,10 +98,12 @@ type UserStatus struct {
 	MaxKeys  int
 }
 
-// Bucket is a drive of the user, as S3 clients see it.
+// Bucket is a drive of the user, or a bucket they made, as S3 clients see
+// it.
 type Bucket struct {
-	Name    string //The drive id, which is the bucket name
+	Name    string //The drive id or bucket name
 	Comment string //The drive name
+	Made    bool   //A bucket the user made, a folder of their drive
 }
 
 // NewManager loads the settings and starts the server if it was on.
@@ -160,6 +164,35 @@ func (m *Manager) region() string {
 	return region
 }
 
+// domains are the domains of virtual hosted style addressing.
+func (m *Manager) domains() []string {
+	text := ""
+	if m.opt.Sysdb.KeyExists(settingsTable, "domain") {
+		m.opt.Sysdb.Read(settingsTable, "domain", &text)
+	}
+	domains := []string{}
+	for _, domain := range strings.Split(text, ",") {
+		if domain = strings.TrimSpace(domain); domain != "" {
+			domains = append(domains, domain)
+		}
+	}
+	return domains
+}
+
+// validDomain checks a domain name: labels of letters, digits and dashes.
+func validDomain(domain string) bool {
+	if len(domain) > 200 || !strings.Contains(domain, ".") && domain != "localhost" {
+		return false
+	}
+	for _, label := range strings.Split(domain, ".") {
+		if label == "" || len(label) > 63 || strings.HasPrefix(label, "-") || strings.HasSuffix(label, "-") ||
+			strings.Trim(label, "abcdefghijklmnopqrstuvwxyz0123456789-") != "" {
+			return false
+		}
+	}
+	return true
+}
+
 func (m *Manager) allowPublic() bool { return m.readBool("public", false) }
 func (m *Manager) readOnly() bool    { return m.readBool("readonly", false) }
 func (m *Manager) useTrash() bool    { return m.readBool("trash", true) }
@@ -185,6 +218,8 @@ func (m *Manager) start() error {
 		AllowPublic: m.allowPublic(),
 		ReadOnly:    m.readOnly(),
 		StageDir:    m.opt.StageDir,
+		StateDir:    m.opt.SecretDir,
+		Domains:     m.domains(),
 		LookupKey:   m.lookupKey,
 		LookupUser:  m.opt.LookupUser,
 		AllowIP:     m.opt.AllowIP,
@@ -269,6 +304,9 @@ func (m *Manager) HandleStatus(w http.ResponseWriter, r *http.Request) {
 				buckets = append(buckets, Bucket{Name: fsh.UUID, Comment: fsh.Name})
 			}
 		}
+		for _, name := range s3server.UserBuckets(access, username) {
+			buckets = append(buckets, Bucket{Name: name, Made: true})
+		}
 	}
 	sendJSON(w, UserStatus{
 		Buckets:  buckets,
@@ -276,6 +314,7 @@ func (m *Manager) HandleStatus(w http.ResponseWriter, r *http.Request) {
 		Port:     m.Port(),
 		TLS:      m.useTLS(),
 		Region:   m.region(),
+		Domain:   strings.Join(m.domains(), ", "),
 		Username: username,
 		ReadOnly: m.readOnly(),
 		UseTrash: m.useTrash() && m.opt.Trash != nil,
@@ -336,6 +375,7 @@ func (m *Manager) HandleConfig(w http.ResponseWriter, r *http.Request) {
 			Running:       m.instance != nil,
 			Port:          m.Port(),
 			Region:        m.region(),
+			Domain:        strings.Join(m.domains(), ", "),
 			AllowPublic:   m.allowPublic(),
 			ReadOnly:      m.readOnly(),
 			UseTrash:      m.useTrash(),
@@ -363,6 +403,18 @@ func (m *Manager) HandleConfig(w http.ResponseWriter, r *http.Request) {
 		utils.SendErrorResponse(w, "The region may only hold lower case letters, digits and dashes, like us-east-1")
 		return
 	}
+	domains := []string{}
+	for _, domain := range strings.Split(strings.ToLower(postOnly(r, "domain")), ",") {
+		domain = strings.Trim(strings.TrimSpace(domain), ".")
+		if domain == "" {
+			continue
+		}
+		if !validDomain(domain) {
+			utils.SendErrorResponse(w, "The domain is not a valid host name, like s3.example.com")
+			return
+		}
+		domains = append(domains, domain)
+	}
 	useTLS := postOnly(r, "tls") == "true"
 	if useTLS && !m.tlsAvailable() {
 		utils.SendErrorResponse(w, "HTTPS needs the TLS certificate of ArozOS, which could not be loaded")
@@ -373,6 +425,7 @@ func (m *Manager) HandleConfig(w http.ResponseWriter, r *http.Request) {
 	defer m.mu.Unlock()
 	m.opt.Sysdb.Write(settingsTable, "port", port)
 	m.opt.Sysdb.Write(settingsTable, "region", region)
+	m.opt.Sysdb.Write(settingsTable, "domain", strings.Join(domains, ","))
 	m.opt.Sysdb.Write(settingsTable, "public", postOnly(r, "public") == "true")
 	m.opt.Sysdb.Write(settingsTable, "readonly", postOnly(r, "readonly") == "true")
 	m.opt.Sysdb.Write(settingsTable, "trash", postOnly(r, "trash") != "false")

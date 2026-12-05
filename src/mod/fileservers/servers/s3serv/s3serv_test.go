@@ -251,6 +251,29 @@ func TestConfigValidation(t *testing.T) {
 	}
 }
 
+func TestValidDomain(t *testing.T) {
+	tests := map[string]bool{
+		"s3.example.com": true, "localhost": true, "files.lan": true, "a-b.c-d.e": true,
+		"example": false, "-bad.com": false, "bad-.com": false, "two..dots": false, "UPPER.com": false,
+		"under_score.com": false, "space .com": false, strings.Repeat("a", 64) + ".com": false,
+	}
+	for domain, want := range tests {
+		if got := validDomain(domain); got != want {
+			t.Errorf("validDomain(%q) = %v, want %v", domain, got, want)
+		}
+	}
+	r := newRig(t)
+	if w := r.call(r.m.HandleConfig, "admin", url.Values{"port": {"9100"}, "domain": {"S3.Example.com, files.lan."}}); strings.Contains(w.Body.String(), "error") {
+		t.Fatalf("HandleConfig(domains) = %s", w.Body.String())
+	}
+	if domains := r.m.domains(); len(domains) != 2 || domains[0] != "s3.example.com" || domains[1] != "files.lan" {
+		t.Fatalf("domains() = %v", domains)
+	}
+	if w := r.call(r.m.HandleConfig, "admin", url.Values{"port": {"9100"}, "domain": {"not a domain"}}); !strings.Contains(w.Body.String(), "error") {
+		t.Fatalf("HandleConfig(bad domain) = %s", w.Body.String())
+	}
+}
+
 func TestToggleServesAndRemembers(t *testing.T) {
 	r := newRig(t)
 	port := freePort(t)

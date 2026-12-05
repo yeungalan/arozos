@@ -8,7 +8,7 @@
             "strings": {
                 "s3/readonly_note": "此伺服器為唯讀：你可以列出和下載檔案，但無法上傳或變更檔案。",
                 "s3/settings_title": "用戶端設定",
-                "s3/settings_desc": "請在你的 S3 用戶端中輸入以下設定。你可存取的每個磁碟都是一個儲存桶（bucket），以磁碟命名；物件鍵（key）就是檔案在磁碟內的路徑。",
+                "s3/settings_desc": "請在你的 S3 用戶端中輸入以下設定。你可存取的每個磁碟都是一個儲存桶（bucket），以磁碟命名；物件鍵（key）就是檔案在磁碟內的路徑。你用用戶端建立的儲存桶，是使用者磁碟中 Buckets 資料夾內的資料夾。",
                 "s3/endpoint": "端點",
                 "s3/copy": "複製",
                 "s3/region": "區域",
@@ -48,7 +48,7 @@
                 "s3/delete_title": "刪除存取金鑰",
                 "s3/delete_confirm": "使用 {key} 的程式將無法再登入。此動作無法復原。",
                 "s3/deleted": "存取金鑰已刪除。",
-                "s3/admin_note": "使用者在「連線方式」中自行建立存取金鑰。使用者可存取的每個磁碟都是一個以磁碟 ID 命名的儲存桶，可執行的操作依磁碟存取清單及其儲存配額而定。用戶端必須使用路徑樣式定址。",
+                "s3/admin_note": "使用者在「連線」中自行建立存取金鑰。使用者可存取的每個磁碟都是一個以磁碟 ID 命名的儲存桶，使用者也可以自行建立儲存桶，也就是其使用者磁碟中的資料夾。他們能做的操作取決於磁碟存取清單和儲存配額。",
                 "s3/region_hint": "用戶端以任何區域簽署都會被接受。此區域會回報為儲存桶的位置。",
                 "s3/public_hint": "關閉時 S3 僅限私人網路使用。透過本機反向代理連線的用戶端，會以代理轉送的位址判斷。",
                 "s3/trash": "將刪除的檔案移到資源回收筒",
@@ -69,7 +69,10 @@
                 "s3/revoke_title": "撤銷存取金鑰",
                 "s3/revoke_confirm": "{user} 使用 {key} 的程式將無法再登入。",
                 "s3/revoked": "存取金鑰已撤銷。",
-                "s3/applied": "設定已儲存，伺服器已套用新設定重新啟動。用戶端會自行重試。"
+                "s3/applied": "設定已儲存，伺服器已套用新設定重新啟動。用戶端會自行重試。",
+                "s3/virtual_style": "路徑樣式，或虛擬主機樣式 <bucket>.{domain}",
+                "s3/domain": "虛擬主機樣式的網域",
+                "s3/domain_hint": "選填。填入 s3.example.com 後，用戶端可透過 photos.s3.example.com 存取儲存桶。請將 *.s3.example.com 這類萬用字元 DNS 記錄指向此伺服器，使用 HTTPS 時憑證也需涵蓋它。多個網域請以逗號分隔。路徑樣式永遠可用。"
             },
             "titles": {},
             "placeholder": {
@@ -82,7 +85,7 @@
             "strings": {
                 "s3/readonly_note": "此伺服器為唯讀：你可以列出和下載檔案，但無法上載或變更檔案。",
                 "s3/settings_title": "用戶端設定",
-                "s3/settings_desc": "請在你的 S3 用戶端中輸入以下設定。你可存取的每個磁碟都是一個儲存桶（bucket），以磁碟命名；物件鍵（key）就是檔案在磁碟內的路徑。",
+                "s3/settings_desc": "請在你的 S3 用戶端中輸入以下設定。你可存取的每個磁碟都是一個儲存桶（bucket），以磁碟命名；物件鍵（key）就是檔案在磁碟內的路徑。你用用戶端建立的儲存桶，是用戶磁碟中 Buckets 資料夾內的資料夾。",
                 "s3/endpoint": "端點",
                 "s3/copy": "複製",
                 "s3/region": "區域",
@@ -122,7 +125,7 @@
                 "s3/delete_title": "刪除存取密匙",
                 "s3/delete_confirm": "使用 {key} 的程式將無法再登入。此操作無法復原。",
                 "s3/deleted": "存取密匙已刪除。",
-                "s3/admin_note": "用戶在「連線方式」中自行建立存取密匙。用戶可存取的每個磁碟都是一個以磁碟 ID 命名的儲存桶，可執行的操作視乎磁碟存取清單及其儲存配額。用戶端必須使用路徑樣式定址。",
+                "s3/admin_note": "用戶在「連線」中自行建立存取金鑰。用戶可存取的每個磁碟都是一個以磁碟 ID 命名的儲存桶，用戶亦可自行建立儲存桶，即其用戶磁碟中的資料夾。他們能做的操作取決於磁碟存取清單和儲存配額。",
                 "s3/region_hint": "用戶端以任何區域簽署都會被接受。此區域會回報為儲存桶的位置。",
                 "s3/public_hint": "關閉時 S3 只限私人網絡使用。透過本機反向代理連線的用戶端，會以代理轉發的位址判斷。",
                 "s3/trash": "將刪除的檔案移到資源回收筒",
@@ -143,7 +146,10 @@
                 "s3/revoke_title": "撤銷存取密匙",
                 "s3/revoke_confirm": "{user} 使用 {key} 的程式將無法再登入。",
                 "s3/revoked": "存取密匙已撤銷。",
-                "s3/applied": "設定已儲存，伺服器已套用新設定重新啟動。用戶端會自行重試。"
+                "s3/applied": "設定已儲存，伺服器已套用新設定重新啟動。用戶端會自行重試。",
+                "s3/virtual_style": "路徑樣式，或虛擬主機樣式 <bucket>.{domain}",
+                "s3/domain": "虛擬主機樣式的網域",
+                "s3/domain_hint": "選填。填入 s3.example.com 後，用戶端可透過 photos.s3.example.com 存取儲存桶。請將 *.s3.example.com 這類萬用字元 DNS 記錄指向此伺服器，使用 HTTPS 時憑證亦需涵蓋它。多個網域請以逗號分隔。路徑樣式永遠可用。"
             },
             "titles": {},
             "placeholder": {
@@ -155,7 +161,7 @@
             "strings": {
                 "s3/readonly_note": "此服务器为只读：你可以列出和下载文件，但无法上传或更改文件。",
                 "s3/settings_title": "客户端设置",
-                "s3/settings_desc": "请在你的 S3 客户端中输入以下设置。你可访问的每个驱动器都是一个存储桶（bucket），以驱动器命名；对象键（key）就是文件在驱动器内的路径。",
+                "s3/settings_desc": "请在你的 S3 客户端中输入以下设置。你可访问的每个磁盘都是一个存储桶（bucket），以磁盘命名；对象键（key）就是文件在磁盘内的路径。你用客户端创建的存储桶，是用户磁盘中 Buckets 文件夹内的文件夹。",
                 "s3/endpoint": "端点",
                 "s3/copy": "复制",
                 "s3/region": "区域",
@@ -195,7 +201,7 @@
                 "s3/delete_title": "删除访问密钥",
                 "s3/delete_confirm": "使用 {key} 的程序将无法再登录。此操作无法撤销。",
                 "s3/deleted": "访问密钥已删除。",
-                "s3/admin_note": "用户在“连接方式”中自行创建访问密钥。用户可访问的每个驱动器都是一个以驱动器 ID 命名的存储桶，可执行的操作取决于驱动器访问列表及其存储配额。客户端必须使用路径样式寻址。",
+                "s3/admin_note": "用户在“连接”中自行创建访问密钥。用户可访问的每个磁盘都是一个以磁盘 ID 命名的存储桶，用户也可以自行创建存储桶，也就是其用户磁盘中的文件夹。他们能做的操作取决于磁盘访问列表和存储配额。",
                 "s3/region_hint": "客户端使用任何区域签名都会被接受。此区域会报告为存储桶的位置。",
                 "s3/public_hint": "关闭时 S3 仅限私有网络使用。通过本机反向代理连接的客户端，会按代理转发的地址判断。",
                 "s3/trash": "将删除的文件移到回收站",
@@ -216,7 +222,10 @@
                 "s3/revoke_title": "撤销访问密钥",
                 "s3/revoke_confirm": "{user} 使用 {key} 的程序将无法再登录。",
                 "s3/revoked": "访问密钥已撤销。",
-                "s3/applied": "设置已保存，服务器已使用新设置重新启动。客户端会自行重试。"
+                "s3/applied": "设置已保存，服务器已使用新设置重新启动。客户端会自行重试。",
+                "s3/virtual_style": "路径样式，或虚拟主机样式 <bucket>.{domain}",
+                "s3/domain": "虚拟主机样式的域名",
+                "s3/domain_hint": "可选。填入 s3.example.com 后，客户端可通过 photos.s3.example.com 访问存储桶。请将 *.s3.example.com 这类通配符 DNS 记录指向此服务器，使用 HTTPS 时证书也需覆盖它。多个域名请用逗号分隔。路径样式始终可用。"
             },
             "titles": {},
             "placeholder": {
@@ -229,7 +238,7 @@
             "strings": {
                 "s3/readonly_note": "This server is read only: you can list and download, but not upload or change files.",
                 "s3/settings_title": "Client settings",
-                "s3/settings_desc": "Enter these in your S3 client. Each drive you can reach is a bucket, named after the drive, and keys are the paths of files inside it.",
+                "s3/settings_desc": "Enter these in your S3 client. Each drive you can reach is a bucket, named after the drive, and keys are the paths of files inside it. Buckets you make with your client are folders in Buckets on your user drive.",
                 "s3/endpoint": "Endpoint",
                 "s3/copy": "Copy",
                 "s3/region": "Region",
@@ -269,7 +278,7 @@
                 "s3/delete_title": "Delete access key",
                 "s3/delete_confirm": "Programs using {key} can no longer sign in. This cannot be undone.",
                 "s3/deleted": "The access key is deleted.",
-                "s3/admin_note": "Users make their own access keys under Connect. Each drive a user can reach is a bucket named after the drive id, and what they may do in it follows the drive access lists and their storage quota. Clients must use path style addressing.",
+                "s3/admin_note": "Users make their own access keys under Connect. Each drive a user can reach is a bucket named after the drive id, and users can make buckets of their own, which are folders in their user drive. What they may do follows the drive access lists and their storage quota.",
                 "s3/region_hint": "Any region clients sign with is accepted. This one is reported as the bucket location.",
                 "s3/public_hint": "Off keeps S3 on private networks. Clients behind a reverse proxy on this host are judged by the address the proxy forwards.",
                 "s3/trash": "Move deleted files to the trash bin",
@@ -290,7 +299,10 @@
                 "s3/revoke_title": "Revoke access key",
                 "s3/revoke_confirm": "Programs of {user} using {key} can no longer sign in.",
                 "s3/revoked": "The access key is revoked.",
-                "s3/applied": "Settings saved, and the server restarted with them. Clients retry by themselves."
+                "s3/applied": "Settings saved, and the server restarted with them. Clients retry by themselves.",
+                "s3/virtual_style": "Path style, or virtual hosted style at <bucket>.{domain}",
+                "s3/domain": "Domain for virtual hosted style",
+                "s3/domain_hint": "Optional. With s3.example.com here, clients can reach a bucket at photos.s3.example.com. Point a wildcard DNS record such as *.s3.example.com at this server, and for HTTPS use a certificate that covers it. Separate several domains with commas. Path style always works."
             },
             "titles": {},
             "placeholder": {
@@ -303,7 +315,7 @@
             "strings": {
                 "s3/readonly_note": "このサーバーは読み取り専用です。一覧表示とダウンロードはできますが、アップロードや変更はできません。",
                 "s3/settings_title": "クライアントの設定",
-                "s3/settings_desc": "S3 クライアントに以下を入力してください。アクセスできる各ドライブがドライブ名のバケットになり、キーはその中のファイルのパスです。",
+                "s3/settings_desc": "S3 クライアントに以下の設定を入力してください。アクセスできる各ドライブがドライブ名のバケットになり、キーはドライブ内のファイルのパスです。クライアントで作成したバケットは、ユーザードライブの Buckets 内のフォルダーになります。",
                 "s3/endpoint": "エンドポイント",
                 "s3/copy": "コピー",
                 "s3/region": "リージョン",
@@ -343,7 +355,7 @@
                 "s3/delete_title": "アクセスキーの削除",
                 "s3/delete_confirm": "{key} を使うプログラムはサインインできなくなります。この操作は元に戻せません。",
                 "s3/deleted": "アクセスキーを削除しました。",
-                "s3/admin_note": "ユーザーは「接続」で各自のアクセスキーを作成します。ユーザーがアクセスできる各ドライブはドライブ ID 名のバケットになり、そこでできることはドライブのアクセスリストとストレージクォータに従います。クライアントはパス形式のアドレス指定を使う必要があります。",
+                "s3/admin_note": "ユーザーは「接続」で自分のアクセスキーを作成します。ユーザーがアクセスできる各ドライブがドライブ ID 名のバケットになり、ユーザーは自分のバケット（ユーザードライブ内のフォルダー）も作成できます。できる操作はドライブのアクセスリストとストレージ容量制限に従います。",
                 "s3/region_hint": "クライアントが署名に使うリージョンはどれでも受け付けます。ここで指定したものはバケットの場所として返されます。",
                 "s3/public_hint": "オフにすると S3 はプライベートネットワークに限定されます。このホスト上のリバースプロキシ経由のクライアントは、プロキシが転送するアドレスで判定されます。",
                 "s3/trash": "削除したファイルをゴミ箱に移動",
@@ -364,7 +376,10 @@
                 "s3/revoke_title": "アクセスキーの取り消し",
                 "s3/revoke_confirm": "{user} の {key} を使うプログラムはサインインできなくなります。",
                 "s3/revoked": "アクセスキーを取り消しました。",
-                "s3/applied": "設定を保存し、新しい設定でサーバーを再起動しました。クライアントは自動的に再試行します。"
+                "s3/applied": "設定を保存し、新しい設定でサーバーを再起動しました。クライアントは自動的に再試行します。",
+                "s3/virtual_style": "パス形式、または仮想ホスト形式 <bucket>.{domain}",
+                "s3/domain": "仮想ホスト形式のドメイン",
+                "s3/domain_hint": "任意。s3.example.com を入力すると、クライアントは photos.s3.example.com でバケットにアクセスできます。*.s3.example.com のようなワイルドカード DNS レコードをこのサーバーに向け、HTTPS ではそれを含む証明書を使ってください。複数のドメインはカンマで区切ります。パス形式は常に使えます。"
             },
             "titles": {},
             "placeholder": {
@@ -377,7 +392,7 @@
             "strings": {
                 "s3/readonly_note": "이 서버는 읽기 전용입니다. 목록 보기와 다운로드는 가능하지만 업로드하거나 파일을 변경할 수는 없습니다.",
                 "s3/settings_title": "클라이언트 설정",
-                "s3/settings_desc": "S3 클라이언트에 다음을 입력하세요. 접근할 수 있는 각 드라이브가 드라이브 이름의 버킷이 되며, 키는 그 안에 있는 파일의 경로입니다.",
+                "s3/settings_desc": "S3 클라이언트에 아래 설정을 입력하세요. 접근할 수 있는 각 드라이브가 드라이브 이름의 버킷이 되고, 키는 드라이브 안 파일의 경로입니다. 클라이언트로 만든 버킷은 사용자 드라이브의 Buckets 안에 있는 폴더입니다.",
                 "s3/endpoint": "엔드포인트",
                 "s3/copy": "복사",
                 "s3/region": "리전",
@@ -417,7 +432,7 @@
                 "s3/delete_title": "액세스 키 삭제",
                 "s3/delete_confirm": "{key}를 사용하는 프로그램은 더 이상 로그인할 수 없습니다. 이 작업은 되돌릴 수 없습니다.",
                 "s3/deleted": "액세스 키를 삭제했습니다.",
-                "s3/admin_note": "사용자는 \"연결\"에서 각자 액세스 키를 만듭니다. 사용자가 접근할 수 있는 각 드라이브는 드라이브 ID 이름의 버킷이 되며, 그 안에서 할 수 있는 작업은 드라이브 접근 목록과 저장 공간 할당량을 따릅니다. 클라이언트는 경로 스타일 주소 지정을 사용해야 합니다.",
+                "s3/admin_note": "사용자는 연결에서 자신의 액세스 키를 만듭니다. 사용자가 접근할 수 있는 각 드라이브가 드라이브 ID 이름의 버킷이 되며, 사용자는 자신의 버킷(사용자 드라이브 안의 폴더)도 만들 수 있습니다. 할 수 있는 작업은 드라이브 접근 목록과 저장 용량 한도를 따릅니다.",
                 "s3/region_hint": "클라이언트가 서명에 사용하는 리전은 모두 허용됩니다. 여기서 지정한 리전은 버킷 위치로 보고됩니다.",
                 "s3/public_hint": "끄면 S3는 사설 네트워크에서만 사용됩니다. 이 호스트의 리버스 프록시를 거치는 클라이언트는 프록시가 전달하는 주소로 판단합니다.",
                 "s3/trash": "삭제한 파일을 휴지통으로 이동",
@@ -438,7 +453,10 @@
                 "s3/revoke_title": "액세스 키 취소",
                 "s3/revoke_confirm": "{user}의 {key}를 사용하는 프로그램은 더 이상 로그인할 수 없습니다.",
                 "s3/revoked": "액세스 키를 취소했습니다.",
-                "s3/applied": "설정을 저장했으며 새 설정으로 서버를 다시 시작했습니다. 클라이언트는 자동으로 다시 시도합니다."
+                "s3/applied": "설정을 저장했으며 새 설정으로 서버를 다시 시작했습니다. 클라이언트는 자동으로 다시 시도합니다.",
+                "s3/virtual_style": "경로 형식 또는 가상 호스트 형식 <bucket>.{domain}",
+                "s3/domain": "가상 호스트 형식 도메인",
+                "s3/domain_hint": "선택 사항입니다. s3.example.com을 입력하면 클라이언트가 photos.s3.example.com으로 버킷에 접근할 수 있습니다. *.s3.example.com 같은 와일드카드 DNS 레코드를 이 서버로 지정하고, HTTPS에서는 이를 포함하는 인증서를 사용하세요. 여러 도메인은 쉼표로 구분합니다. 경로 형식은 항상 사용할 수 있습니다."
             },
             "titles": {},
             "placeholder": {

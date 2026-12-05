@@ -64,7 +64,7 @@ func parseV2Header(header string) (accessKey, signature string, ok bool) {
 }
 
 // verifySignatureV2 checks a request signed in the Authorization header.
-func verifySignatureV2(r *http.Request, lookup func(string) (*Credential, error), now time.Time) (*authResult, *apiError) {
+func verifySignatureV2(r *http.Request, lookup func(string) (*Credential, error), now time.Time, hostBucket string) (*authResult, *apiError) {
 	accessKey, signature, ok := parseV2Header(r.Header.Get("Authorization"))
 	if !ok {
 		return nil, errMissingFields.with("The Authorization header is malformed.")
@@ -96,7 +96,7 @@ func verifySignatureV2(r *http.Request, lookup func(string) (*Credential, error)
 	if r.Header.Get("X-Amz-Date") != "" {
 		dateLines = []string{"", r.Header.Get("Date")}
 	}
-	if !checkSignatureV2(r, cred.Secret, dateLines, signature) {
+	if !checkSignatureV2(r, cred.Secret, dateLines, signature, hostBucket) {
 		return nil, errSignatureMismatch
 	}
 	return &authResult{cred: cred, date: date, payload: unsignedPayload}, nil
@@ -117,7 +117,7 @@ func parseV2Date(text string) (time.Time, error) {
 
 // verifyPresignedV2 checks a URL signed with AWSAccessKeyId, Expires and
 // Signature.
-func verifyPresignedV2(r *http.Request, lookup func(string) (*Credential, error), now time.Time) (*authResult, *apiError) {
+func verifyPresignedV2(r *http.Request, lookup func(string) (*Credential, error), now time.Time, hostBucket string) (*authResult, *apiError) {
 	query := r.URL.Query()
 	expires, err := strconv.ParseInt(query.Get("Expires"), 10, 64)
 	if err != nil || expires < 0 {
@@ -138,7 +138,7 @@ func verifyPresignedV2(r *http.Request, lookup func(string) (*Credential, error)
 	}
 	//A + left unescaped in the URL reads as a space
 	signature := strings.ReplaceAll(query.Get("Signature"), " ", "+")
-	if !checkSignatureV2(r, cred.Secret, []string{query.Get("Expires")}, signature) {
+	if !checkSignatureV2(r, cred.Secret, []string{query.Get("Expires")}, signature, hostBucket) {
 		return nil, errSignatureMismatch
 	}
 	return &authResult{cred: cred, date: now, payload: unsignedPayload, presigned: true}, nil
@@ -146,11 +146,15 @@ func verifyPresignedV2(r *http.Request, lookup func(string) (*Credential, error)
 
 // checkSignatureV2 compares the signature against each form of the string
 // to sign a client may have used: the path as sent or encoded by the rules
-// of Amazon, and the Date line given.
-func checkSignatureV2(r *http.Request, secret string, dateLines []string, signature string) bool {
+// of Amazon, and the Date line given. The resource of a virtual hosted
+// style request starts with the bucket of its host name.
+func checkSignatureV2(r *http.Request, secret string, dateLines []string, signature, hostBucket string) bool {
 	resource := v2ResourceQuery(r.URL.RawQuery)
 	headers := v2AmzHeaders(r)
 	for _, uri := range candidateURIs(r) {
+		if hostBucket != "" {
+			uri = "/" + hostBucket + uri
+		}
 		for _, dateLine := range dateLines {
 			stringToSign := r.Method + "\n" +
 				strings.TrimSpace(r.Header.Get("Content-Md5")) + "\n" +

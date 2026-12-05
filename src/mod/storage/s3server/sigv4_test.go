@@ -91,12 +91,12 @@ func TestVerifySignatureHeaderExamples(t *testing.T) {
 			want: errInvalidAccessKey,
 		},
 		{
-			name:   "an algorithm other than version 4 or 2",
+			name:   "an algorithm other than version 4, 4A or 2",
 			method: http.MethodGet,
 			target: "http://examplebucket.s3.amazonaws.com/test.txt",
 			headers: map[string]string{
 				"X-Amz-Date":    "20130524T000000Z",
-				"Authorization": "AWS4-ECDSA-P256-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/s3/aws4_request,SignedHeaders=host,Signature=00",
+				"Authorization": "AWS4-HMAC-SHA512 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request,SignedHeaders=host,Signature=00",
 			},
 			want: errUnsupportedAuth,
 		},
@@ -107,7 +107,7 @@ func TestVerifySignatureHeaderExamples(t *testing.T) {
 			for name, value := range tt.headers {
 				r.Header.Set(name, value)
 			}
-			result, apiErr := verifySignature(r, exampleLookup, exampleTime)
+			result, apiErr := verifySignature(r, exampleLookup, exampleTime, "")
 			if tt.want == nil {
 				if apiErr != nil {
 					t.Fatalf("verifySignature() = %v, want it to pass", apiErr)
@@ -142,7 +142,7 @@ func TestVerifySignatureClockSkew(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, apiErr := verifySignature(r, exampleLookup, tt.now)
+			_, apiErr := verifySignature(r, exampleLookup, tt.now, "")
 			if tt.ok && apiErr != nil {
 				t.Fatalf("verifySignature() = %v, want it to pass", apiErr)
 			}
@@ -170,7 +170,7 @@ func TestVerifyPresignedExample(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			r := httptest.NewRequest(http.MethodGet, tt.target, nil)
-			_, apiErr := verifySignature(r, exampleLookup, tt.now)
+			_, apiErr := verifySignature(r, exampleLookup, tt.now, "")
 			if tt.want == nil {
 				if apiErr != nil {
 					t.Fatalf("verifySignature() = %v, want it to pass", apiErr)
@@ -236,7 +236,7 @@ func TestChunkedPayloadExample(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			r := chunkedExample(t, tt.mutate)
-			auth, apiErr := verifySignature(r, exampleLookup, exampleTime)
+			auth, apiErr := verifySignature(r, exampleLookup, exampleTime, "")
 			if apiErr != nil {
 				t.Fatalf("verifySignature() = %v", apiErr)
 			}

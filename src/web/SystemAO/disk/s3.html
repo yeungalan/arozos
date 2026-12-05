@@ -8,7 +8,7 @@
 </style>
 <div id="s3a-admin" class="fsp">
     <div class="fsp-banner error" id="s3a-config-error" hidden><i class="exclamation circle icon"></i><span></span></div>
-    <div class="fsp-note" locale="s3/admin_note">Users make their own access keys under Connect. Each drive a user can reach is a bucket named after the drive id, and what they may do in it follows the drive access lists and their storage quota. Clients must use path style addressing.</div>
+    <div class="fsp-note" locale="s3/admin_note">Users make their own access keys under Connect. Each drive a user can reach is a bucket named after the drive id, and users can make buckets of their own, which are folders in their user drive. What they may do follows the drive access lists and their storage quota.</div>
 
     <form class="ui form" id="s3a-config" autocomplete="off">
         <div class="fsp-row">
@@ -21,6 +21,11 @@
                 <div class="ui input"><input id="s3a-region" type="text" maxlength="32" placeholder="us-east-1"></div>
                 <small class="fsp-hint" locale="s3/region_hint">Any region clients sign with is accepted. This one is reported as the bucket location.</small>
             </div>
+        </div>
+        <div class="field">
+            <label locale="s3/domain">Domain for virtual hosted style</label>
+            <div class="ui input"><input id="s3a-domain" type="text" maxlength="400" placeholder="s3.example.com"></div>
+            <small class="fsp-hint" locale="s3/domain_hint">Optional. With s3.example.com here, clients can reach a bucket at photos.s3.example.com. Point a wildcard DNS record such as *.s3.example.com at this server, and for HTTPS use a certificate that covers it. Separate several domains with commas. Path style always works.</small>
         </div>
         <div class="field">
             <div class="ui toggle checkbox">
@@ -130,6 +135,7 @@
             if (!config || config.error !== undefined) return;
             $('#s3a-port').val(config.Port);
             $('#s3a-region').val(config.Region);
+            $('#s3a-domain').val(config.Domain || '');
             $('#s3a-public').prop('checked', config.AllowPublic);
             $('#s3a-readonly').prop('checked', config.ReadOnly);
             $('#s3a-trash').prop('checked', config.UseTrash);
@@ -216,6 +222,7 @@
             data: {
                 port: $('#s3a-port').val(),
                 region: $('#s3a-region').val(),
+                domain: $('#s3a-domain').val(),
                 public: $('#s3a-public').is(':checked') ? 'true' : 'false',
                 readonly: $('#s3a-readonly').is(':checked') ? 'true' : 'false',
                 trash: $('#s3a-trash').is(':checked') ? 'true' : 'false',

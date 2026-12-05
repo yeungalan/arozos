@@ -19,12 +19,12 @@
     <div class="fsp-hint" id="s3-readonly-note" locale="s3/readonly_note" hidden>This server is read only: you can list and download, but not upload or change files.</div>
 
     <div class="fsp-section" locale="s3/settings_title">Client settings</div>
-    <div class="fsp-hint" locale="s3/settings_desc">Enter these in your S3 client. Each drive you can reach is a bucket, named after the drive, and keys are the paths of files inside it.</div>
+    <div class="fsp-hint" locale="s3/settings_desc">Enter these in your S3 client. Each drive you can reach is a bucket, named after the drive, and keys are the paths of files inside it. Buckets you make with your client are folders in Buckets on your user drive.</div>
     <table class="fsp-table s3-table">
         <tbody>
             <tr><td locale="s3/endpoint">Endpoint</td><td class="s3-mono" id="s3-endpoint"></td><td class="fsp-action"><button type="button" class="ss-btn fs-copy" id="s3-endpoint-copy" locale="s3/copy">Copy</button></td></tr>
             <tr><td locale="s3/region">Region</td><td class="s3-mono" id="s3-region"></td><td></td></tr>
-            <tr><td locale="s3/addressing">Addressing</td><td id="s3-addressing" locale="s3/path_style">Path style (turn on "force path style" or "path-style access")</td><td></td></tr>
+            <tr><td locale="s3/addressing">Addressing</td><td id="s3-addressing"></td><td></td></tr>
             <tr><td locale="s3/buckets">Buckets</td><td class="s3-mono" id="s3-buckets"></td><td></td></tr>
         </tbody>
     </table>
@@ -197,6 +197,11 @@
             $('#s3-endpoint').text(endpoint());
             $('#s3-endpoint-copy').attr('data-clipboard-text', endpoint());
             $('#s3-region').text(data.Region);
+            if (data.Domain) {
+                $('#s3-addressing').text(fill(t('virtual_style', 'Path style, or virtual hosted style at <bucket>.{domain}'), { domain: data.Domain.split(',')[0].trim() }));
+            } else {
+                $('#s3-addressing').text(t('path_style', 'Path style (turn on "force path style" or "path-style access")'));
+            }
             $('#s3-buckets').text(data.Buckets.map(function (b) { return b.Name; }).join(', '));
             renderKeys();
             renderSnippet();

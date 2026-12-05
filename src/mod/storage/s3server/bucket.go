@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"sort"
 	"strings"
 	"time"
 
@@ -15,7 +16,9 @@ import (
 
 	Buckets are the drives of the user: a bucket is named after a drive id
 	(user, tmp, the ids an administrator gave in Storage Pools), and keys are
-	paths inside the drive. Buckets cannot be made or removed over S3.
+	paths inside the drive. Users can also make buckets of their own, which
+	are folders in user:/Buckets named by the rules of S3. Drives cannot be
+	made or removed over S3.
 */
 
 const (
@@ -23,42 +26,110 @@ const (
 	//Folders ArozOS keeps for itself, never shown or written over S3
 	metadataFolder = ".metadata"
 	trashFolder    = ".trash"
+	//Where the buckets a user makes are kept, on their own drive
+	userDrive        = "user"
+	userBucketFolder = "Buckets"
 )
 
-// drive finds the drive a bucket names. Drive ids are matched exactly, then
-// without regard to case, as many S3 tools lower case bucket names.
-func (q *request) drive(bucket string) (*filesystem.FileSystemHandler, *apiError) {
-	if bucket == "" || strings.ContainsAny(bucket, "/\\:") {
-		return nil, errInvalidBucketName
+// bucketRef is a bucket a request names: a drive, or a folder of the user
+// drive made with CreateBucket.
+type bucketRef struct {
+	name   string //As the client wrote it
+	fsh    *filesystem.FileSystemHandler
+	prefix string //Folder of a user bucket on the drive, ending with a slash; "" for a drive
+}
+
+func (b *bucketRef) userBucket() bool { return b.prefix != "" }
+
+// rootVpath is the virtual path of the top of the bucket.
+func (b *bucketRef) rootVpath() string {
+	return b.fsh.UUID + ":/" + strings.TrimSuffix(b.prefix, "/")
+}
+
+// validUserBucketName applies the naming rules of S3 (and R2) to a bucket
+// a user makes: 3 to 63 lower case letters, digits and hyphens, starting
+// and ending with a letter or digit, so that it is a valid host name too.
+func validUserBucketName(name string) bool {
+	if len(name) < 3 || len(name) > 63 {
+		return false
 	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		alnum := ('a' <= c && c <= 'z') || ('0' <= c && c <= '9')
+		if !alnum && (c != '-' || i == 0 || i == len(name)-1) {
+			return false
+		}
+	}
+	return true
+}
+
+// findDrive finds the drive a bucket names. Drive ids are matched exactly,
+// then without regard to case, as many S3 tools lower case bucket names.
+func (q *request) findDrive(name string) *filesystem.FileSystemHandler {
 	var match *filesystem.FileSystemHandler
 	for _, fsh := range q.access.GetAllFileSystemHandler() {
 		if fsh == nil || fsh.Closed || fsh.FileSystemAbstraction == nil {
 			continue
 		}
-		if fsh.UUID == bucket {
-			match = fsh
-			break
+		if fsh.UUID == name {
+			return fsh
 		}
-		if match == nil && strings.EqualFold(fsh.UUID, bucket) {
+		if match == nil && strings.EqualFold(fsh.UUID, name) {
 			match = fsh
 		}
 	}
-	if match == nil {
+	return match
+}
+
+// userBucketRef is where a user bucket of this name is, whether it exists
+// or not; nil if the user has no drive of their own.
+func (q *request) userBucketRef(name string) *bucketRef {
+	for _, fsh := range q.access.GetAllFileSystemHandler() {
+		if fsh != nil && !fsh.Closed && fsh.FileSystemAbstraction != nil && fsh.UUID == userDrive {
+			return &bucketRef{name: name, fsh: fsh, prefix: userBucketFolder + "/" + name + "/"}
+		}
+	}
+	return nil
+}
+
+// bucket finds the bucket a request names, and checks the user may read it.
+func (q *request) bucket(name string) (*bucketRef, *apiError) {
+	if name == "" || strings.ContainsAny(name, "/\\:") {
+		return nil, errInvalidBucketName
+	}
+	if fsh := q.findDrive(name); fsh != nil {
+		if !q.access.CanRead(fsh.UUID + ":/") {
+			return nil, errAccessDenied
+		}
+		return &bucketRef{name: name, fsh: fsh}, nil
+	}
+	if !validUserBucketName(name) {
 		return nil, errNoSuchBucket
 	}
-	if !q.access.CanRead(match.UUID + ":/") {
+	b := q.userBucketRef(name)
+	if b == nil {
+		return nil, errNoSuchBucket
+	}
+	rpath, err := q.realPath(b.fsh, b.prefix)
+	if err != nil {
+		return nil, errNoSuchBucket
+	}
+	if info, err := b.fsh.FileSystemAbstraction.Stat(rpath); err != nil || !info.IsDir() {
+		return nil, errNoSuchBucket
+	}
+	if !q.access.CanRead(b.rootVpath()) {
 		return nil, errAccessDenied
 	}
-	return match, nil
+	return b, nil
 }
 
 // object is a key resolved to a place on a drive.
 type object struct {
+	b       *bucketRef
 	fsh     *filesystem.FileSystemHandler
 	bucket  string
 	key     string
-	subpath string //The key without a trailing slash
+	subpath string //The path on the drive, without a trailing slash
 	vpath   string //drive:/subpath
 	rpath   string
 	folder  bool //The key ends with a slash: a folder marker
@@ -92,30 +163,36 @@ func hiddenName(name string, atRoot bool) bool {
 
 // resolve checks a key and the access of the user to it.
 func (q *request) resolve(bucket, key string, write bool) (*object, *apiError) {
-	fsh, apiErr := q.drive(bucket)
+	b, apiErr := q.bucket(bucket)
 	if apiErr != nil {
 		return nil, apiErr
 	}
+	return q.resolveIn(b, key, write)
+}
+
+// resolveIn resolves a key in a bucket already found.
+func (q *request) resolveIn(b *bucketRef, key string, write bool) (*object, *apiError) {
 	if apiErr := validateKey(key); apiErr != nil {
 		return nil, apiErr
 	}
 	obj := &object{
-		fsh:     fsh,
-		bucket:  bucket,
+		b:       b,
+		fsh:     b.fsh,
+		bucket:  b.name,
 		key:     key,
-		subpath: strings.TrimSuffix(key, "/"),
+		subpath: strings.TrimSuffix(b.prefix+key, "/"),
 		folder:  strings.HasSuffix(key, "/"),
 	}
-	obj.vpath = fsh.UUID + ":/" + obj.subpath
+	obj.vpath = b.fsh.UUID + ":/" + obj.subpath
 	if !q.access.CanRead(obj.vpath) {
 		return nil, errAccessDenied
 	}
 	if write {
-		if apiErr := q.writable(fsh, obj.vpath); apiErr != nil {
+		if apiErr := q.writable(b.fsh, obj.vpath); apiErr != nil {
 			return nil, apiErr
 		}
 	}
-	rpath, err := fsh.FileSystemAbstraction.VirtualPathToRealPath(obj.vpath, q.username)
+	rpath, err := b.fsh.FileSystemAbstraction.VirtualPathToRealPath(obj.vpath, q.username)
 	if err != nil {
 		return nil, errInvalidArgument.with("This key cannot be stored on the drive.")
 	}
@@ -139,11 +216,17 @@ func (q *request) realPath(fsh *filesystem.FileSystemHandler, folderKey string) 
 	return fsh.FileSystemAbstraction.VirtualPathToRealPath(fsh.UUID+":/"+strings.TrimSuffix(folderKey, "/"), q.username)
 }
 
-// listBuckets answers GET /.
+// listBuckets answers GET /: the drives the user can read, then the
+// buckets they made.
 func (q *request) listBuckets() {
 	result := listAllMyBucketsResult{Xmlns: s3Namespace, Owner: q.owner(), Buckets: []bucketEntry{}}
+	drives := map[string]bool{}
 	for _, fsh := range q.access.GetAllFileSystemHandler() {
-		if fsh == nil || fsh.Closed || fsh.FileSystemAbstraction == nil || !q.access.CanRead(fsh.UUID+":/") {
+		if fsh == nil || fsh.Closed || fsh.FileSystemAbstraction == nil {
+			continue
+		}
+		drives[strings.ToLower(fsh.UUID)] = true
+		if !q.access.CanRead(fsh.UUID + ":/") {
 			continue
 		}
 		created := time.Unix(fsh.InitiationTime, 0)
@@ -152,12 +235,64 @@ func (q *request) listBuckets() {
 		}
 		result.Buckets = append(result.Buckets, bucketEntry{Name: fsh.UUID, CreationDate: xmlTime(created)})
 	}
+	for _, b := range q.userBuckets() {
+		if drives[b.name] {
+			continue
+		}
+		created := q.s.buckets.created(q.bucketID(b))
+		if created.IsZero() {
+			created = time.Unix(0, 0)
+			if rpath, err := q.realPath(b.fsh, b.prefix); err == nil {
+				if info, err := b.fsh.FileSystemAbstraction.Stat(rpath); err == nil {
+					created = info.ModTime()
+				}
+			}
+		}
+		result.Buckets = append(result.Buckets, bucketEntry{Name: b.name, CreationDate: xmlTime(created)})
+	}
 	q.writeXML(http.StatusOK, result)
+}
+
+// userBuckets lists the buckets the user made.
+func (q *request) userBuckets() []*bucketRef {
+	probe := q.userBucketRef("x")
+	if probe == nil || !q.access.CanRead(probe.fsh.UUID+":/"+userBucketFolder) {
+		return nil
+	}
+	rpath, err := q.realPath(probe.fsh, userBucketFolder)
+	if err != nil {
+		return nil
+	}
+	entries, err := probe.fsh.FileSystemAbstraction.ReadDir(rpath)
+	if err != nil {
+		return nil
+	}
+	buckets := []*bucketRef{}
+	for _, entry := range entries {
+		if entry.IsDir() && validUserBucketName(entry.Name()) {
+			buckets = append(buckets, q.userBucketRef(entry.Name()))
+		}
+	}
+	sort.Slice(buckets, func(a, b int) bool { return buckets[a].name < buckets[b].name })
+	return buckets
+}
+
+// UserBuckets lists the names of the buckets a user made, for the
+// connection page.
+func UserBuckets(access Access, username string) []string {
+	q := &request{username: username, access: access}
+	names := []string{}
+	for _, b := range q.userBuckets() {
+		if q.findDrive(b.name) == nil {
+			names = append(names, b.name)
+		}
+	}
+	return names
 }
 
 // headBucket answers HEAD /bucket.
 func (q *request) headBucket(bucket string) {
-	if _, apiErr := q.drive(bucket); apiErr != nil {
+	if _, apiErr := q.bucket(bucket); apiErr != nil {
 		q.fail(apiErr)
 		return
 	}
@@ -165,18 +300,131 @@ func (q *request) headBucket(bucket string) {
 	q.w.WriteHeader(http.StatusOK)
 }
 
-// createBucket answers PUT /bucket: drives exist already or not at all.
-func (q *request) createBucket(bucket string) {
-	if _, apiErr := q.drive(bucket); apiErr == nil {
-		q.fail(errBucketExists)
+// createBucket answers PUT /bucket: a drive exists already, any other name
+// becomes a folder in user:/Buckets.
+func (q *request) createBucket(name string) {
+	//The body may name a location, which does not matter here
+	if _, apiErr := readAll(q.r, q.auth, maxXMLBody); apiErr != nil {
+		q.fail(apiErr)
 		return
 	}
-	q.fail(errBucketNotCreatable)
+	if fsh := q.findDrive(name); fsh != nil {
+		if q.access.CanRead(fsh.UUID + ":/") {
+			q.fail(errBucketExists)
+		} else {
+			q.fail(errBucketTaken)
+		}
+		return
+	}
+	if !validUserBucketName(name) {
+		q.fail(errInvalidBucketName.with("Bucket names are 3 to 63 lower case letters, digits and hyphens, and start and end with a letter or digit."))
+		return
+	}
+	b := q.userBucketRef(name)
+	if b == nil {
+		q.fail(errBucketNotCreatable)
+		return
+	}
+	rpath, err := q.realPath(b.fsh, b.prefix)
+	if err != nil {
+		q.fail(errInvalidBucketName)
+		return
+	}
+	fsa := b.fsh.FileSystemAbstraction
+	if info, err := fsa.Stat(rpath); err == nil {
+		if info.IsDir() {
+			q.fail(errBucketExists)
+		} else {
+			q.fail(errBucketTaken)
+		}
+		return
+	}
+	if apiErr := q.writable(b.fsh, b.rootVpath()); apiErr != nil {
+		q.fail(apiErr)
+		return
+	}
+	if err := fsa.MkdirAll(rpath, 0775); err != nil {
+		q.fail(err)
+		return
+	}
+	q.s.buckets.update(q.bucketID(b), func(c *bucketConfig) {
+		c.Bucket, c.Username, c.Drive, c.Prefix = b.name, q.username, b.fsh.UUID, b.prefix
+		c.Created = q.s.cfg.Now().Unix()
+	})
+	q.w.Header().Set("Location", "/"+name)
+	q.w.WriteHeader(http.StatusOK)
+}
+
+// deleteBucket answers DELETE /bucket: only an empty bucket the user made
+// can go.
+func (q *request) deleteBucket(name string) {
+	b, apiErr := q.bucket(name)
+	if apiErr != nil {
+		q.fail(apiErr)
+		return
+	}
+	if !b.userBucket() {
+		q.fail(errBucketNotDeletable)
+		return
+	}
+	if apiErr := q.writable(b.fsh, b.rootVpath()); apiErr != nil {
+		q.fail(apiErr)
+		return
+	}
+	rpath, err := q.realPath(b.fsh, b.prefix)
+	if err != nil {
+		q.fail(errNoSuchBucket)
+		return
+	}
+	fsa := b.fsh.FileSystemAbstraction
+	//A user bucket is a folder, never the root of a drive
+	if full, err := holdsFiles(fsa, rpath, false); err != nil || full {
+		if err != nil {
+			q.fail(err)
+		} else {
+			q.fail(errBucketNotEmpty)
+		}
+		return
+	}
+	if err := fsa.RemoveAll(rpath); err != nil {
+		q.fail(err)
+		return
+	}
+	q.s.buckets.remove(q.bucketID(b))
+	for _, upload := range q.s.uploads.list(q.username, name) {
+		q.s.uploads.mu.Lock()
+		q.s.uploads.remove(upload.ID)
+		q.s.uploads.mu.Unlock()
+	}
+	q.w.WriteHeader(http.StatusNoContent)
+}
+
+// holdsFiles tells whether a folder holds a file below it. Folders of S3
+// exist only for the files in them, so a bucket left with empty folders
+// once its objects are deleted counts as empty, as it would in S3.
+func holdsFiles(fsa filesystem.FileSystemAbstraction, rpath string, atRoot bool) (bool, error) {
+	entries, err := fsa.ReadDir(rpath)
+	if err != nil {
+		return false, err
+	}
+	for _, entry := range entries {
+		if hiddenName(entry.Name(), atRoot) {
+			continue
+		}
+		if !entry.IsDir() {
+			return true, nil
+		}
+		if full, err := holdsFiles(fsa, path.Join(rpath, entry.Name()), false); err != nil || full {
+			return true, err
+		}
+	}
+	return false, nil
 }
 
 // getBucket answers GET /bucket and its sub resources.
 func (q *request) getBucket(bucket string, query url.Values, has func(string) bool) {
-	if _, apiErr := q.drive(bucket); apiErr != nil {
+	b, apiErr := q.bucket(bucket)
+	if apiErr != nil {
 		q.fail(apiErr)
 		return
 	}
@@ -197,9 +445,9 @@ func (q *request) getBucket(bucket string, query url.Values, has func(string) bo
 	case has("policy"):
 		q.fail(errNoSuchBucketPolicy)
 	case has("cors"):
-		q.fail(errNoSuchCORS)
+		q.getBucketCors(b)
 	case has("lifecycle"):
-		q.fail(errNoSuchLifecycle)
+		q.getBucketLifecycle(b)
 	case has("tagging"):
 		q.fail(errNoSuchTagSet)
 	case has("website"):
@@ -215,9 +463,9 @@ func (q *request) getBucket(bucket string, query url.Values, has func(string) bo
 		has("inventory"), has("intelligent-tiering"), has("versions"):
 		q.fail(errNotImplemented)
 	case query.Get("list-type") == "2":
-		q.listObjects(bucket, query, true)
+		q.listObjects(b, query, true)
 	default:
-		q.listObjects(bucket, query, false)
+		q.listObjects(b, query, false)
 	}
 }
 
@@ -228,7 +476,7 @@ func (q *request) objectACL(bucket, key string) {
 		q.fail(apiErr)
 		return
 	}
-	if _, err := obj.fsh.FileSystemAbstraction.Stat(obj.rpath); err != nil {
+	if info, err := obj.fsh.FileSystemAbstraction.Stat(obj.rpath); err != nil || info.IsDir() != obj.folder {
 		q.fail(errNoSuchKey)
 		return
 	}

@@ -3,6 +3,7 @@ package s3server
 import (
 	"crypto/md5"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/xml"
 	"errors"
@@ -12,11 +13,14 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"imuslab.com/arozos/mod/filesystem"
 	"imuslab.com/arozos/mod/filesystem/arozfs"
+	"imuslab.com/arozos/mod/info/logger"
 	"imuslab.com/arozos/mod/storage/quotafs"
 )
 
@@ -31,14 +35,17 @@ import (
 	failed or forged upload leaves the old file untouched and a reader never
 	sees half a file. Drives that only take whole streams (S3, WebDAV, ...)
 	get the body staged on the host first, then streamed in.
+
+	The last step of every write (checking If-Match / If-None-Match and the
+	other conditions, putting the file in place and recording its metadata)
+	holds the lock of the key, so two conditional writes cannot both
+	succeed.
 */
 
 const (
 	stagingFolder = metadataFolder + "/.s3upload"
 	maxXMLBody    = 2 << 20
 )
-
-var errPreconditionFailed = &apiError{"PreconditionFailed", "At least one of the preconditions you specified did not hold.", http.StatusPreconditionFailed}
 
 // contentType guesses the type of a file from its name.
 func contentType(key string) string {
@@ -77,10 +84,37 @@ func (q *request) getObject(bucket, key string, head bool) {
 		return
 	}
 
-	h.Set("ETag", `"`+q.s.etags.get(obj.fsh, q.username, key, info)+`"`)
+	meta := q.s.loadMeta(obj.fsh, q.username, obj.subpath, info, true)
+	customer, apiErr := q.customerKey(sseHeader)
+	if apiErr != nil {
+		q.fail(apiErr)
+		return
+	}
+	dataKey, apiErr := objectDataKey(meta, customer)
+	if apiErr != nil {
+		q.fail(apiErr)
+		return
+	}
+	query := q.r.URL.Query()
+	partNumber := 0
+	if text := query.Get("partNumber"); text != "" {
+		n, err := strconv.Atoi(text)
+		if err != nil || n < 1 || n > maxPartNumber {
+			q.fail(errInvalidArgument.with("Part number must be an integer between 1 and 10000, inclusive."))
+			return
+		}
+		if q.r.Header.Get("Range") != "" {
+			q.fail(errInvalidRequest.with("Cannot specify both Range header and partNumber query parameter."))
+			return
+		}
+		partNumber = n
+	}
+
+	h.Set("ETag", `"`+etagOf(obj.fsh, q.username, obj.subpath, info, meta)+`"`)
 	h.Set("Content-Type", contentType(key))
 	h.Set("Accept-Ranges", "bytes")
-	query := q.r.URL.Query()
+	writeMetaHeaders(h, meta)
+	customer.writeHeaders(h)
 	for param, header := range map[string]string{
 		"response-content-type":        "Content-Type",
 		"response-content-language":    "Content-Language",
@@ -93,20 +127,114 @@ func (q *request) getObject(bucket, key string, head bool) {
 			h.Set(header, value)
 		}
 	}
+	q.exposeUserMetadata(meta)
 
-	content, err := openSeeker(obj.fsh, obj.rpath, info.Size())
+	content, size, err := q.openContent(obj, info, meta, dataKey)
 	if err != nil {
 		q.fail(err)
 		return
 	}
 	defer content.Close()
+	checksumMode := strings.EqualFold(q.r.Header.Get("X-Amz-Checksum-Mode"), "ENABLED")
+	if partNumber > 0 {
+		first, last, count, apiErr := partRange(meta, size, partNumber)
+		if apiErr != nil {
+			q.fail(apiErr)
+			return
+		}
+		if meta != nil && len(meta.Parts) > 0 {
+			h.Set("X-Amz-Mp-Parts-Count", strconv.Itoa(count))
+			if checksumMode && meta.Checksum != nil && meta.Parts[partNumber-1].Checksum != "" {
+				h.Set("x-amz-checksum-"+meta.Checksum.Algorithm, meta.Parts[partNumber-1].Checksum)
+				h.Set("X-Amz-Checksum-Type", meta.Checksum.Type)
+			}
+		} else if checksumMode {
+			meta.checksum().writeHeaders(h)
+		}
+		if last < first {
+			//An empty part, or an empty object
+			h.Set("Content-Length", "0")
+			q.w.WriteHeader(http.StatusOK)
+			return
+		}
+		q.r.Header.Set("Range", "bytes="+strconv.FormatInt(first, 10)+"-"+strconv.FormatInt(last, 10))
+	} else if checksumMode && q.r.Header.Get("Range") == "" {
+		//Only the whole object can be checked against its checksum
+		meta.checksum().writeHeaders(h)
+	}
 	//Ranges and conditional requests (If-Match, If-None-Match, ...)
 	http.ServeContent(q.w, q.r, "", info.ModTime(), content)
+}
+
+// checksum is the checksum of the object, nil if none is known.
+func (m *objectMeta) checksum() *checksumValue {
+	if m == nil {
+		return nil
+	}
+	return m.Checksum
+}
+
+// partRange is where part number of an object lies, and how many parts
+// it has. An object uploaded whole has one part.
+func partRange(meta *objectMeta, size int64, number int) (int64, int64, int, *apiError) {
+	if meta == nil || len(meta.Parts) == 0 {
+		if number != 1 {
+			return 0, 0, 0, errInvalidPartNumber
+		}
+		return 0, size - 1, 1, nil
+	}
+	if number > len(meta.Parts) {
+		return 0, 0, 0, errInvalidPartNumber
+	}
+	offset := int64(0)
+	for _, part := range meta.Parts[:number-1] {
+		offset += part.Size
+	}
+	return offset, offset + meta.Parts[number-1].Size - 1, len(meta.Parts), nil
+}
+
+// exposeUserMetadata lets pages of other origins read the x-amz-meta-*
+// headers, when the bucket has no CORS rules saying otherwise.
+func (q *request) exposeUserMetadata(meta *objectMeta) {
+	h := q.w.Header()
+	if meta == nil || q.corsRules || q.r.Header.Get("Origin") == "" {
+		return
+	}
+	names := []string{}
+	for name := range meta.Headers {
+		if strings.HasPrefix(name, "x-amz-meta-") {
+			names = append(names, name)
+		}
+	}
+	if len(names) > 0 {
+		sort.Strings(names)
+		h.Set("Access-Control-Expose-Headers", h.Get("Access-Control-Expose-Headers")+", "+strings.Join(names, ", "))
+	}
 }
 
 // putObject answers PUT of an object.
 func (q *request) putObject(bucket, key string) {
 	obj, apiErr := q.resolve(bucket, key, true)
+	if apiErr != nil {
+		q.fail(apiErr)
+		return
+	}
+	headers, apiErr := metadataFromRequest(q.r.Header)
+	if apiErr != nil {
+		q.fail(apiErr)
+		return
+	}
+	class, apiErr := storageClassFrom(q.r.Header)
+	if apiErr != nil {
+		q.fail(apiErr)
+		return
+	}
+	conds, apiErr := writeConditions(q.r.Header)
+	if apiErr != nil {
+		q.fail(apiErr)
+		return
+	}
+	customer, apiErr := q.customerKey(sseHeader)
 	if apiErr != nil {
 		q.fail(apiErr)
 		return
@@ -141,17 +269,66 @@ func (q *request) putObject(bucket, key string) {
 		return
 	}
 
-	if apiErr := q.writeObject(obj, p, p.declared, p.verify); apiErr != nil {
+	//Fail before the upload if the conditions do not hold already; they
+	//are checked again when the object is published
+	if apiErr := q.checkConditions(conds, obj); apiErr != nil {
 		q.fail(apiErr)
 		return
 	}
-	etag := p.etag()
-	if info, err := obj.fsh.FileSystemAbstraction.Stat(obj.rpath); err == nil {
-		q.s.etags.put(obj.fsh, q.username, key, info, etag)
+	algorithm := p.sentAlgorithm()
+	if algorithm == "" {
+		algorithm = defaultChecksum
 	}
-	q.w.Header().Set("ETag", `"`+etag+`"`)
-	if name, value := p.checksumHeader(); name != "" {
-		q.w.Header().Set(name, value)
+	p.compute(algorithm)
+
+	var src io.Reader = p
+	declared := p.declared
+	var dataKey []byte
+	stored := md5.New()
+	if customer != nil {
+		dataKey = newDataKey()
+		encrypter, err := newSSEEncrypter(p, dataKey, 0)
+		if err != nil {
+			q.fail(err)
+			return
+		}
+		src = io.TeeReader(encrypter, stored)
+		if declared >= 0 {
+			declared = sseStoredSize(declared)
+		}
+	}
+	meta, apiErr := q.writeObject(obj, src, writeOptions{
+		declared:   declared,
+		verify:     p.verify,
+		conditions: conds,
+		meta: func() (*objectMeta, *apiError) {
+			meta := &objectMeta{
+				ETag:     p.etag(),
+				Headers:  headers,
+				Class:    class,
+				Checksum: &checksumValue{Algorithm: algorithm, Type: checksumFullObject, Value: p.sum(algorithm)},
+			}
+			if customer != nil {
+				sealed, err := sealDataKey(customer, dataKey)
+				if err != nil {
+					return nil, toAPIError(err)
+				}
+				meta.ETag = hex.EncodeToString(stored.Sum(nil))
+				meta.SSE = &sseMeta{Key: sealed, Size: p.n}
+			}
+			return meta, nil
+		},
+	})
+	if apiErr != nil {
+		q.fail(apiErr)
+		return
+	}
+	h := q.w.Header()
+	h.Set("ETag", `"`+meta.ETag+`"`)
+	meta.Checksum.writeHeaders(h)
+	customer.writeHeaders(h)
+	if class != "" {
+		h.Set("X-Amz-Storage-Class", class)
 	}
 	q.w.WriteHeader(http.StatusOK)
 }
@@ -192,26 +369,38 @@ func (q *request) checkParents(obj *object) *apiError {
 	return nil
 }
 
-// writeObject stores what src delivers as obj. verify, if set, runs once src
-// is drained, and the object is only published if it returns nil. declared
-// is the size the client announced, -1 if unknown.
-func (q *request) writeObject(obj *object, src io.Reader, declared int64, verify func() *apiError) *apiError {
+// writeOptions say how writeObject publishes an object.
+type writeOptions struct {
+	declared int64 //The size the client announced, -1 if unknown
+	//verify runs once src is drained; the object is only published if it
+	//returns nil
+	verify func() *apiError
+	//conditions are checked again right before the object is published,
+	//under the lock of its key
+	conditions *conditions
+	//meta is what to record about the object once it is published
+	meta func() (*objectMeta, *apiError)
+}
+
+// writeObject stores what src delivers as obj, and returns the metadata it
+// recorded.
+func (q *request) writeObject(obj *object, src io.Reader, opt writeOptions) (*objectMeta, *apiError) {
 	fsa := obj.fsh.FileSystemAbstraction
 	if apiErr := q.checkParents(obj); apiErr != nil {
-		return apiErr
+		return nil, apiErr
 	}
 	if info, err := fsa.Stat(obj.rpath); err == nil && info.IsDir() {
-		return errObjectIsFolder
+		return nil, errObjectIsFolder
 	}
 	drive := quotafs.For(obj.fsh, q.quota)
-	if drive.Tracked() && declared > 0 {
+	if drive.Tracked() && opt.declared > 0 {
 		//Refuse up front what cannot fit, rather than after the upload
 		old := int64(0)
 		if info, err := fsa.Stat(obj.rpath); err == nil {
 			old = info.Size()
 		}
-		if !drive.HaveSpace(declared - old) {
-			return errQuotaExceeded
+		if !drive.HaveSpace(opt.declared - old) {
+			return nil, errQuotaExceeded
 		}
 	}
 	parent := path.Dir(obj.subpath)
@@ -220,32 +409,66 @@ func (q *request) writeObject(obj *object, src io.Reader, declared int64, verify
 	}
 	parentRpath, err := q.realPath(obj.fsh, parent)
 	if err != nil {
-		return errInvalidArgument
+		return nil, errInvalidArgument
 	}
 	if err := fsa.MkdirAll(parentRpath, 0775); err != nil {
-		return toAPIError(err)
+		return nil, toAPIError(err)
 	}
 	q.wrote = true
 	if obj.fsh.RequireBuffer {
-		return q.writeBuffered(obj, drive, src, verify)
+		return q.writeBuffered(obj, drive, src, opt)
 	}
-	return q.writeInPlace(obj, drive, parent, src, verify)
+	return q.writeInPlace(obj, drive, parent, src, opt)
+}
+
+// publish runs the last step of a write under the lock of the key: the
+// conditions, then commit (which puts the file in place), then the
+// metadata.
+func (q *request) publish(obj *object, opt writeOptions, commit func() *apiError) (*objectMeta, *apiError) {
+	unlock := q.s.locks.lock(obj.fsh.UUID + "\x00" + obj.rpath)
+	defer unlock()
+	if apiErr := q.checkConditions(opt.conditions, obj); apiErr != nil {
+		return nil, apiErr
+	}
+	var meta *objectMeta
+	if opt.meta != nil {
+		var apiErr *apiError
+		if meta, apiErr = opt.meta(); apiErr != nil {
+			return nil, apiErr
+		}
+	}
+	if apiErr := commit(); apiErr != nil {
+		return nil, apiErr
+	}
+	if meta == nil {
+		q.s.dropMeta(obj.fsh, q.username, obj.subpath)
+		return &objectMeta{}, nil
+	}
+	if err := q.s.saveMeta(obj.fsh, q.username, obj.subpath, obj.rpath, meta); err != nil {
+		if meta.SSE != nil {
+			//Without its metadata an encrypted object can never be read
+			obj.fsh.FileSystemAbstraction.Remove(obj.rpath)
+			return nil, toAPIError(err)
+		}
+		logger.PrintAndLog(logTitle, "The metadata of "+obj.vpath+" could not be saved", err)
+	}
+	return meta, nil
 }
 
 // writeInPlace writes to a temporary file on the drive and renames it over
 // the target.
-func (q *request) writeInPlace(obj *object, drive quotafs.Drive, parent string, src io.Reader, verify func() *apiError) *apiError {
+func (q *request) writeInPlace(obj *object, drive quotafs.Drive, parent string, src io.Reader, opt writeOptions) (*objectMeta, *apiError) {
 	fsa := obj.fsh.FileSystemAbstraction
 	stageKey := strings.TrimPrefix(parent+"/"+stagingFolder, "/")
 	stageRpath, err := q.realPath(obj.fsh, stageKey)
 	if err != nil {
-		return errInvalidArgument
+		return nil, errInvalidArgument
 	}
 	tmpRpath, err := q.realPath(obj.fsh, stageKey+"/"+randomName())
 	if err != nil {
-		return errInvalidArgument
+		return nil, errInvalidArgument
 	}
-	defer q.cleanStaging(obj.fsh, parent, stageRpath)
+	defer q.cleanStaging(obj, parent, stageRpath)
 
 	//The file it replaces is counted already: only growth past it is claimed
 	replaced := int64(0)
@@ -254,50 +477,52 @@ func (q *request) writeInPlace(obj *object, drive quotafs.Drive, parent string, 
 	}
 
 	var f arozfs.File
-	for attempt := 0; attempt < 2; attempt++ {
-		//Another upload may remove the empty staging folder in between
-		if err = fsa.MkdirAll(stageRpath, 0775); err != nil {
-			break
-		}
-		if f, err = fsa.OpenFile(tmpRpath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0775); err == nil {
-			break
-		}
+	unlock := q.s.folderLock(obj.fsh, obj.subpath)
+	if err = fsa.MkdirAll(stageRpath, 0775); err == nil {
+		f, err = fsa.OpenFile(tmpRpath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0775)
 	}
+	unlock()
 	if err != nil {
-		return toAPIError(err)
+		return nil, toAPIError(err)
 	}
 	w := &quotaWriter{w: f, drive: drive, allowance: replaced}
 	_, err = io.Copy(w, src)
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}
-	fail := func(apiErr *apiError) *apiError {
+	fail := func(apiErr *apiError) (*objectMeta, *apiError) {
 		fsa.Remove(tmpRpath)
 		drive.Claim(-w.claimed)
-		return apiErr
+		return nil, apiErr
 	}
 	if err != nil {
 		return fail(toAPIError(err))
 	}
-	if verify != nil {
-		if apiErr := verify(); apiErr != nil {
+	if opt.verify != nil {
+		if apiErr := opt.verify(); apiErr != nil {
 			return fail(apiErr)
 		}
 	}
 
-	if err := fsa.Rename(tmpRpath, obj.rpath); err != nil {
-		//Not every drive replaces a file on rename
-		if fsa.FileExists(obj.rpath) && fsa.Remove(obj.rpath) == nil {
-			err = fsa.Rename(tmpRpath, obj.rpath)
+	meta, apiErr := q.publish(obj, opt, func() *apiError {
+		if err := fsa.Rename(tmpRpath, obj.rpath); err != nil {
+			//Not every drive replaces a file on rename
+			if fsa.FileExists(obj.rpath) && fsa.Remove(obj.rpath) == nil {
+				err = fsa.Rename(tmpRpath, obj.rpath)
+			}
+			if err != nil {
+				return toAPIError(err)
+			}
 		}
-		if err != nil {
-			return fail(toAPIError(err))
+		if w.written < replaced {
+			drive.Claim(w.written - replaced)
 		}
+		return nil
+	})
+	if apiErr != nil {
+		return fail(apiErr)
 	}
-	if w.written < replaced {
-		drive.Claim(w.written - replaced)
-	}
-	return nil
+	return meta, nil
 }
 
 // quotaWriter claims space as a file grows past the size of the file it
@@ -325,10 +550,13 @@ func (q *quotaWriter) Write(b []byte) (int, error) {
 // cleanStaging removes the staging folder, and the .metadata folder holding
 // it, once nothing is left inside. Only on local drives, where removing a
 // folder that is not empty fails instead of taking the files with it.
-func (q *request) cleanStaging(fsh *filesystem.FileSystemHandler, parent, stageRpath string) {
+func (q *request) cleanStaging(obj *object, parent, stageRpath string) {
+	fsh := obj.fsh
 	if arozfs.IsNetworkDrive(fsh.Filesystem) || fsh.RequireBuffer {
 		return
 	}
+	unlock := q.s.folderLock(fsh, obj.subpath)
+	defer unlock()
 	fsa := fsh.FileSystemAbstraction
 	if entries, err := fsa.ReadDir(stageRpath); err != nil || len(entries) > 0 {
 		return
@@ -345,44 +573,46 @@ func (q *request) cleanStaging(fsh *filesystem.FileSystemHandler, parent, stageR
 
 // writeBuffered stages the body on the host, then streams it to a drive
 // that cannot open files for writing.
-func (q *request) writeBuffered(obj *object, drive quotafs.Drive, src io.Reader, verify func() *apiError) *apiError {
+func (q *request) writeBuffered(obj *object, drive quotafs.Drive, src io.Reader, opt writeOptions) (*objectMeta, *apiError) {
 	fsa := obj.fsh.FileSystemAbstraction
 	bufferDir := q.s.uploads.bufferDir()
 	if err := os.MkdirAll(bufferDir, 0700); err != nil {
-		return toAPIError(err)
+		return nil, toAPIError(err)
 	}
 	tmp, err := os.CreateTemp(bufferDir, "put-*")
 	if err != nil {
-		return toAPIError(err)
+		return nil, toAPIError(err)
 	}
 	defer os.Remove(tmp.Name())
 	defer tmp.Close()
 
 	size, err := io.Copy(tmp, src)
 	if err != nil {
-		return toAPIError(err)
+		return nil, toAPIError(err)
 	}
-	if verify != nil {
-		if apiErr := verify(); apiErr != nil {
-			return apiErr
+	if opt.verify != nil {
+		if apiErr := opt.verify(); apiErr != nil {
+			return nil, apiErr
 		}
 	}
-	old := int64(0)
-	if drive.Tracked() {
-		old = drive.Size(obj.rpath)
-	}
-	if err := drive.Claim(size - old); err != nil {
-		return toAPIError(err)
-	}
-	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
-		drive.Claim(old - size)
-		return toAPIError(err)
-	}
-	if err := fsa.WriteStream(obj.rpath, tmp, 0775); err != nil {
-		drive.Claim(old - size)
-		return toAPIError(err)
-	}
-	return nil
+	return q.publish(obj, opt, func() *apiError {
+		old := int64(0)
+		if drive.Tracked() {
+			old = drive.Size(obj.rpath)
+		}
+		if err := drive.Claim(size - old); err != nil {
+			return toAPIError(err)
+		}
+		if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+			drive.Claim(old - size)
+			return toAPIError(err)
+		}
+		if err := fsa.WriteStream(obj.rpath, tmp, 0775); err != nil {
+			drive.Claim(old - size)
+			return toAPIError(err)
+		}
+		return nil
+	})
 }
 
 // copySource reads the bucket and key of x-amz-copy-source.
@@ -424,25 +654,51 @@ func copyConditions(r *http.Request, etag string, modTime time.Time) *apiError {
 	return nil
 }
 
+// copySourceObject is the source of a copy, checked against the
+// x-amz-copy-source-if-* conditions and opened with its key.
+type copySourceObject struct {
+	obj     *object
+	info    os.FileInfo
+	meta    *objectMeta
+	dataKey []byte //Of an encrypted source
+	etag    string
+}
+
 // sourceObject resolves and checks the source of a copy.
-func (q *request) sourceObject() (*object, os.FileInfo, *apiError) {
+func (q *request) sourceObject() (*copySourceObject, *apiError) {
 	srcBucket, srcKey, apiErr := copySource(q.r.Header.Get("X-Amz-Copy-Source"))
 	if apiErr != nil {
-		return nil, nil, apiErr
+		return nil, apiErr
 	}
-	src, apiErr := q.resolve(srcBucket, srcKey, false)
+	obj, apiErr := q.resolve(srcBucket, srcKey, false)
 	if apiErr != nil {
-		return nil, nil, apiErr
+		return nil, apiErr
 	}
-	info, err := src.fsh.FileSystemAbstraction.Stat(src.rpath)
-	if err != nil || info.IsDir() != src.folder {
-		return nil, nil, errNoSuchKey
+	info, err := obj.fsh.FileSystemAbstraction.Stat(obj.rpath)
+	if err != nil || info.IsDir() != obj.folder {
+		return nil, errNoSuchKey
 	}
-	etag := q.s.etags.get(src.fsh, q.username, srcKey, info)
-	if apiErr := copyConditions(q.r, etag, info.ModTime()); apiErr != nil {
-		return nil, nil, apiErr
+	src := &copySourceObject{obj: obj, info: info, etag: emptyMD5}
+	if !obj.folder {
+		src.meta = q.s.loadMeta(obj.fsh, q.username, obj.subpath, info, true)
+		src.etag = etagOf(obj.fsh, q.username, obj.subpath, info, src.meta)
 	}
-	return src, info, nil
+	if apiErr := copyConditions(q.r, src.etag, info.ModTime()); apiErr != nil {
+		return nil, apiErr
+	}
+	customer, apiErr := q.customerKey(sseCopyHeader)
+	if apiErr != nil {
+		return nil, apiErr
+	}
+	if src.dataKey, apiErr = objectDataKey(src.meta, customer); apiErr != nil {
+		return nil, apiErr
+	}
+	return src, nil
+}
+
+// size is the size of what is copied: the plain data of an encrypted source.
+func (c *copySourceObject) size() int64 {
+	return c.meta.contentSize(c.info)
 }
 
 // copyObject answers PUT with x-amz-copy-source.
@@ -452,7 +708,12 @@ func (q *request) copyObject(bucket, key string) {
 		q.fail(apiErr)
 		return
 	}
-	src, info, apiErr := q.sourceObject()
+	src, apiErr := q.sourceObject()
+	if apiErr != nil {
+		q.fail(apiErr)
+		return
+	}
+	customer, apiErr := q.customerKey(sseHeader)
 	if apiErr != nil {
 		q.fail(apiErr)
 		return
@@ -463,8 +724,8 @@ func (q *request) copyObject(bucket, key string) {
 		return
 	}
 
-	if src.folder || dst.folder {
-		if !src.folder || !dst.folder {
+	if src.obj.folder || dst.folder {
+		if !src.obj.folder || !dst.folder {
 			q.fail(errInvalidRequest.with("A folder can only be copied to another folder key ending with a slash."))
 			return
 		}
@@ -476,46 +737,166 @@ func (q *request) copyObject(bucket, key string) {
 		return
 	}
 
-	if src.fsh.UUID == dst.fsh.UUID && src.rpath == dst.rpath {
-		//Clients copy an object onto itself to change its metadata, which
-		//the file system does not keep
-		if !strings.EqualFold(q.r.Header.Get("X-Amz-Metadata-Directive"), "REPLACE") {
-			q.fail(errInvalidRequest.with("This copy request is illegal because it is trying to copy an object to itself without changing the object's metadata, storage class, website redirect location or encryption attributes."))
+	directive := strings.ToUpper(strings.TrimSpace(q.r.Header.Get("X-Amz-Metadata-Directive")))
+	if directive == "" {
+		directive = "COPY"
+	}
+	if directive != "COPY" && directive != "REPLACE" {
+		q.fail(errInvalidArgument.with("Unknown metadata directive."))
+		return
+	}
+	headers := map[string]string(nil)
+	if directive == "REPLACE" {
+		if headers, apiErr = metadataFromRequest(q.r.Header); apiErr != nil {
+			q.fail(apiErr)
 			return
 		}
-		q.writeXML(http.StatusOK, copyObjectResult{
-			Xmlns:        s3Namespace,
-			LastModified: xmlTime(info.ModTime()),
-			ETag:         `"` + q.s.etags.get(src.fsh, q.username, src.key, info) + `"`,
-		})
+	} else if src.meta != nil {
+		headers = src.meta.Headers
+	}
+	class, apiErr := storageClassFrom(q.r.Header)
+	if apiErr != nil {
+		q.fail(apiErr)
+		return
+	}
+	conds, apiErr := writeConditions(q.r.Header)
+	if apiErr != nil {
+		q.fail(apiErr)
 		return
 	}
 
-	reader, err := src.fsh.FileSystemAbstraction.ReadStream(src.rpath)
+	if src.obj.fsh.UUID == dst.fsh.UUID && src.obj.rpath == dst.rpath {
+		//Clients copy an object onto itself to change its metadata, storage
+		//class or encryption
+		encryption := src.dataKey != nil || customer != nil
+		newClass := class
+		if newClass == "" {
+			newClass = storageClass
+		}
+		if directive != "REPLACE" && newClass == src.meta.class() && !encryption {
+			q.fail(errInvalidRequest.with("This copy request is illegal because it is trying to copy an object to itself without changing the object's metadata, storage class, website redirect location or encryption attributes."))
+			return
+		}
+		if !encryption {
+			q.replaceMetadata(dst, src, headers, class, conds)
+			return
+		}
+	}
+
+	algorithm := strings.ToLower(strings.TrimSpace(q.r.Header.Get("X-Amz-Checksum-Algorithm")))
+	switch {
+	case algorithm != "" && !validChecksumAlgorithm(algorithm):
+		q.fail(errInvalidRequest.with("Checksum algorithm provided is unsupported."))
+		return
+	case algorithm == "" && src.meta.checksum() != nil && src.meta.Checksum.Type == checksumFullObject:
+		algorithm = src.meta.Checksum.Algorithm
+	case algorithm == "":
+		algorithm = defaultChecksum
+	}
+
+	content, _, err := q.openContent(src.obj, src.info, src.meta, src.dataKey)
 	if err != nil {
 		q.fail(err)
 		return
 	}
-	defer reader.Close()
-	hasher := md5.New()
-	counted := &countingReader{r: io.TeeReader(reader, hasher)}
-	apiErr = q.writeObject(dst, counted, info.Size(), func() *apiError {
-		if counted.n != info.Size() {
-			return errInternal.with("The source file changed while it was being copied.")
+	defer content.Close()
+	size := src.size()
+	plainMD5, checksum := md5.New(), newChecksum(algorithm)
+	counted := &countingReader{r: io.TeeReader(io.TeeReader(content, plainMD5), checksum)}
+	var stream io.Reader = counted
+	declared := size
+	var dataKey []byte
+	storedMD5 := md5.New()
+	if customer != nil {
+		dataKey = newDataKey()
+		encrypter, err := newSSEEncrypter(counted, dataKey, 0)
+		if err != nil {
+			q.fail(err)
+			return
 		}
-		return nil
+		stream = io.TeeReader(encrypter, storedMD5)
+		declared = sseStoredSize(size)
+	}
+	meta, apiErr := q.writeObject(dst, stream, writeOptions{
+		declared:   declared,
+		conditions: conds,
+		verify: func() *apiError {
+			if counted.n != size {
+				return errInternal.with("The source file changed while it was being copied.")
+			}
+			return nil
+		},
+		meta: func() (*objectMeta, *apiError) {
+			meta := &objectMeta{
+				ETag:     hex.EncodeToString(plainMD5.Sum(nil)),
+				Headers:  headers,
+				Class:    class,
+				Checksum: &checksumValue{Algorithm: algorithm, Type: checksumFullObject, Value: base64.StdEncoding.EncodeToString(checksum.Sum(nil))},
+			}
+			if customer != nil {
+				sealed, err := sealDataKey(customer, dataKey)
+				if err != nil {
+					return nil, toAPIError(err)
+				}
+				meta.ETag = hex.EncodeToString(storedMD5.Sum(nil))
+				meta.SSE = &sseMeta{Key: sealed, Size: size}
+			}
+			return meta, nil
+		},
 	})
 	if apiErr != nil {
 		q.fail(apiErr)
 		return
 	}
-	etag := hex.EncodeToString(hasher.Sum(nil))
 	modTime := time.Now()
-	if newInfo, err := dst.fsh.FileSystemAbstraction.Stat(dst.rpath); err == nil {
-		q.s.etags.put(dst.fsh, q.username, key, newInfo, etag)
-		modTime = newInfo.ModTime()
+	if info, err := dst.fsh.FileSystemAbstraction.Stat(dst.rpath); err == nil {
+		modTime = info.ModTime()
 	}
-	q.writeXML(http.StatusOK, copyObjectResult{Xmlns: s3Namespace, LastModified: xmlTime(modTime), ETag: `"` + etag + `"`})
+	customer.writeHeaders(q.w.Header())
+	if class != "" {
+		q.w.Header().Set("X-Amz-Storage-Class", class)
+	}
+	q.writeXML(http.StatusOK, copyResult(modTime, meta))
+}
+
+// copyResult is the body answering a copy.
+func copyResult(modTime time.Time, meta *objectMeta) copyObjectResult {
+	result := copyObjectResult{Xmlns: s3Namespace, LastModified: xmlTime(modTime), ETag: `"` + meta.ETag + `"`}
+	if c := meta.checksum(); c != nil {
+		result.set(c.Algorithm, c.headerValue())
+		result.ChecksumType = c.Type
+	}
+	return result
+}
+
+// replaceMetadata answers a copy of an object onto itself that only
+// changes its metadata or storage class: the file stays as it is.
+func (q *request) replaceMetadata(obj *object, src *copySourceObject, headers map[string]string, class string, conds *conditions) {
+	unlock := q.s.locks.lock(obj.fsh.UUID + "\x00" + obj.rpath)
+	defer unlock()
+	if apiErr := q.checkConditions(conds, obj); apiErr != nil {
+		q.fail(apiErr)
+		return
+	}
+	info, err := obj.fsh.FileSystemAbstraction.Stat(obj.rpath)
+	if err != nil || info.Size() != src.info.Size() || !info.ModTime().Equal(src.info.ModTime()) {
+		q.fail(errInternal.with("The object changed while its metadata was replaced."))
+		return
+	}
+	meta := objectMeta{ETag: src.etag}
+	if src.meta != nil {
+		meta = *src.meta
+	}
+	meta.Headers, meta.Class = headers, class
+	if err := q.s.saveMeta(obj.fsh, q.username, obj.subpath, obj.rpath, &meta); err != nil {
+		q.fail(err)
+		return
+	}
+	q.wrote = true
+	if class != "" {
+		q.w.Header().Set("X-Amz-Storage-Class", class)
+	}
+	q.writeXML(http.StatusOK, copyResult(info.ModTime(), &meta))
 }
 
 type countingReader struct {
@@ -566,10 +947,13 @@ func (q *request) remove(obj *object) *apiError {
 		}
 		return toAPIError(fsa.RemoveAll(obj.rpath))
 	}
+	unlock := q.s.locks.lock(obj.fsh.UUID + "\x00" + obj.rpath)
+	defer unlock()
 	if trash := q.s.cfg.Trash; trash != nil {
 		err := trash(obj.fsh, "/"+obj.subpath, obj.rpath, q.username)
 		switch {
 		case err == nil:
+			q.s.dropMeta(obj.fsh, q.username, obj.subpath)
 			return nil
 		case errors.Is(err, ErrTrashFull):
 			return errTrashFull
@@ -577,12 +961,17 @@ func (q *request) remove(obj *object) *apiError {
 			return toAPIError(err)
 		}
 	}
-	return toAPIError(quotafs.For(obj.fsh, q.quota).Remove(obj.rpath))
+	if err := quotafs.For(obj.fsh, q.quota).Remove(obj.rpath); err != nil {
+		return toAPIError(err)
+	}
+	q.s.dropMeta(obj.fsh, q.username, obj.subpath)
+	return nil
 }
 
 // deleteObjects answers POST /bucket?delete, up to 1000 keys at once.
 func (q *request) deleteObjects(bucket string) {
-	if _, apiErr := q.drive(bucket); apiErr != nil {
+	b, apiErr := q.bucket(bucket)
+	if apiErr != nil {
 		q.fail(apiErr)
 		return
 	}
@@ -602,7 +991,7 @@ func (q *request) deleteObjects(bucket string) {
 	}
 	result := deleteResult{Xmlns: s3Namespace, Deleted: []deletedEntry{}, Errors: []deleteErrorEntry{}}
 	for _, item := range req.Objects {
-		obj, apiErr := q.resolve(bucket, item.Key, true)
+		obj, apiErr := q.resolveIn(b, item.Key, true)
 		if apiErr == nil {
 			apiErr = q.remove(obj)
 		}

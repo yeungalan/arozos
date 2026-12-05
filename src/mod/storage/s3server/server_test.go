@@ -267,9 +267,12 @@ func TestPutGetRoundTrip(t *testing.T) {
 			if aws.ToString(head.ContentType) != "text/plain; charset=utf-8" {
 				t.Errorf("Content-Type = %q", aws.ToString(head.ContentType))
 			}
-			//No staging leftovers next to the file
-			if _, err := os.Stat(filepath.Join(env.dirs["media"], "photos", "2026", ".metadata")); !os.IsNotExist(err) {
+			//No staging leftovers next to the file, but its metadata
+			if _, err := os.Stat(filepath.Join(env.dirs["media"], "photos", "2026", ".metadata", ".s3upload")); !os.IsNotExist(err) {
 				t.Errorf("the staging folder was left behind: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(env.dirs["media"], "photos", "2026", ".metadata", ".s3meta", "trip one.txt")); err != nil {
+				t.Errorf("the metadata of the object was not kept: %v", err)
 			}
 		})
 	}
@@ -618,10 +621,10 @@ func TestPermissions(t *testing.T) {
 			_, err := env.client("AROZNOSUCHKEY", "x").ListBuckets(ctx, &s3.ListBucketsInput{})
 			return err
 		}, "InvalidAccessKeyId"},
-		{"making a bucket", func() error {
-			_, err := c.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String("newbucket")})
+		{"making a bucket with a name S3 does not allow", func() error {
+			_, err := c.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String("no_such")})
 			return err
-		}, "AccessDenied"},
+		}, "InvalidBucketName"},
 		{"making a bucket that exists", func() error {
 			_, err := c.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String("media")})
 			return err

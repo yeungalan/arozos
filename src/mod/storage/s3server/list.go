@@ -33,19 +33,19 @@ const maxListKeys = 1000
 
 // listItem is a key or a common prefix of a listing.
 type listItem struct {
-	key     string
-	prefix  bool
-	size    int64
-	modTime time.Time
-	rpath   string
-	info    os.FileInfo
+	key      string
+	prefix   bool
+	modTime  time.Time
+	info     os.FileInfo //Of a file
+	withMeta bool
 }
 
 // dirEntry is one visible entry of a folder.
 type dirEntry struct {
-	name string
-	dir  bool
-	info os.FileInfo
+	name     string
+	dir      bool
+	info     os.FileInfo
+	withMeta bool //S3 metadata is kept for it
 }
 
 func (e dirEntry) sortKey() string {
@@ -55,9 +55,10 @@ func (e dirEntry) sortKey() string {
 	return e.name
 }
 
-// lister walks a drive for one page of a listing.
+// lister walks a bucket for one page of a listing.
 type lister struct {
 	q         *request
+	b         *bucketRef
 	fsh       *filesystem.FileSystemHandler
 	prefix    string
 	delimiter string
@@ -86,7 +87,7 @@ func (l *lister) emit(item listItem) {
 // that does not exist is empty.
 func (l *lister) readFolder(folderKey string) ([]dirEntry, os.FileInfo, error) {
 	fsa := l.fsh.FileSystemAbstraction
-	rpath, err := l.q.realPath(l.fsh, folderKey)
+	rpath, err := l.q.realPath(l.fsh, l.b.prefix+folderKey)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -98,6 +99,7 @@ func (l *lister) readFolder(folderKey string) ([]dirEntry, os.FileInfo, error) {
 	if err != nil {
 		return nil, info, err
 	}
+	withMeta := l.q.s.metaNames(l.fsh, l.q.username, l.b.prefix+folderKey)
 	results := make([]dirEntry, 0, len(entries))
 	for _, entry := range entries {
 		name := entry.Name()
@@ -108,7 +110,7 @@ func (l *lister) readFolder(folderKey string) ([]dirEntry, os.FileInfo, error) {
 		if err != nil {
 			continue
 		}
-		results = append(results, dirEntry{name: name, dir: entryInfo.IsDir(), info: entryInfo})
+		results = append(results, dirEntry{name: name, dir: entryInfo.IsDir(), info: entryInfo, withMeta: withMeta[name]})
 	}
 	sort.Slice(results, func(a, b int) bool { return results[a].sortKey() < results[b].sortKey() })
 	return results, info, nil
@@ -164,7 +166,7 @@ func (l *lister) walk(folderKey string, entries []dirEntry) error {
 			}
 		}
 		if !entry.dir {
-			l.emit(listItem{key: key, size: entry.info.Size(), modTime: entry.info.ModTime(), info: entry.info})
+			l.emit(listItem{key: key, modTime: entry.info.ModTime(), info: entry.info, withMeta: entry.withMeta})
 			continue
 		}
 		//Everything in this folder sorts before the marker
@@ -187,12 +189,8 @@ func (l *lister) walk(folderKey string, entries []dirEntry) error {
 }
 
 // listObjects answers GET /bucket, in the V1 or V2 form.
-func (q *request) listObjects(bucket string, query url.Values, v2 bool) {
-	fsh, apiErr := q.drive(bucket)
-	if apiErr != nil {
-		q.fail(apiErr)
-		return
-	}
+func (q *request) listObjects(b *bucketRef, query url.Values, v2 bool) {
+	bucket := b.name
 	maxKeys := maxListKeys
 	if text := query.Get("max-keys"); text != "" {
 		n, err := strconv.Atoi(text)
@@ -227,7 +225,7 @@ func (q *request) listObjects(bucket string, query url.Values, v2 bool) {
 		marker = query.Get("marker")
 	}
 
-	l := &lister{q: q, fsh: fsh, prefix: prefix, delimiter: delimiter, marker: marker, limit: maxKeys + 1}
+	l := &lister{q: q, b: b, fsh: b.fsh, prefix: prefix, delimiter: delimiter, marker: marker, limit: maxKeys + 1}
 	if maxKeys > 0 {
 		if err := l.run(); err != nil {
 			q.fail(err)
@@ -256,11 +254,14 @@ func (q *request) listObjects(bucket string, query url.Values, v2 bool) {
 			Key:          encode(item.key),
 			LastModified: xmlTime(item.modTime),
 			ETag:         `"` + emptyMD5 + `"`,
-			Size:         item.size,
 			StorageClass: storageClass,
 		}
 		if item.info != nil {
-			entry.ETag = `"` + q.s.etags.get(fsh, q.username, item.key, item.info) + `"`
+			subpath := b.prefix + item.key
+			meta := q.s.loadMeta(b.fsh, q.username, subpath, item.info, item.withMeta)
+			entry.ETag = `"` + etagOf(b.fsh, q.username, subpath, item.info, meta) + `"`
+			entry.Size = meta.contentSize(item.info)
+			entry.StorageClass = meta.class()
 		}
 		if !v2 || query.Get("fetch-owner") == "true" {
 			o := q.owner()

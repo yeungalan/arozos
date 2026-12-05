@@ -3,8 +3,9 @@
 // backup software, ...) can read and write them.
 //
 // Every drive a user may reach is a bucket named after the drive id (user,
-// tmp, ...), and object keys are paths inside it. Requests are signed with
-// AWS Signature Version 4, using access keys the core hands out per user;
+// tmp, ...), and object keys are paths inside it; users can make buckets of
+// their own in user:/Buckets. Requests are signed with AWS Signature
+// Version 4, 4A or 2, using access keys the core hands out per user;
 // what a key may do is decided on every request by the same access checks the
 // File Manager uses (CanRead / CanWrite) and the user's storage quota.
 //
@@ -20,9 +21,11 @@ import (
 	"encoding/hex"
 	"encoding/xml"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -81,6 +84,12 @@ type Config struct {
 	//StageDir holds multipart uploads, and uploads to drives that can only
 	//be written as a whole stream
 	StageDir string
+	//StateDir keeps the settings of buckets (CORS and lifecycle rules) and
+	//must survive restarts; a folder in StageDir if empty
+	StateDir string
+	//Domains enable virtual hosted style addressing: a request to
+	//<bucket>.<domain> names the bucket in its host name
+	Domains []string
 
 	//LookupKey returns the credential of an access key
 	LookupKey func(accessKey string) (*Credential, error)
@@ -115,7 +124,9 @@ type Server struct {
 	closed   atomic.Bool
 	once     sync.Once
 
-	etags   *etagCache
+	meta    *metaStore
+	locks   *keyLocks
+	buckets *bucketStore
 	uploads *uploadStore
 
 	clientsMu sync.Mutex
@@ -146,9 +157,18 @@ func New(cfg *Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	if cfg.StateDir == "" {
+		cfg.StateDir = filepath.Join(cfg.StageDir, "state")
+	}
+	buckets, err := newBucketStore(cfg.StateDir)
+	if err != nil {
+		return nil, err
+	}
 	return &Server{
 		cfg:         cfg,
-		etags:       newETagCache(8192),
+		meta:        newMetaStore(8192),
+		locks:       newKeyLocks(),
+		buckets:     buckets,
 		uploads:     uploads,
 		clients:     map[string]*ClientInfo{},
 		recounts:    map[string]*time.Timer{},
@@ -206,7 +226,8 @@ func (s *Server) listen() error {
 	return nil
 }
 
-// janitor removes multipart uploads nobody finished.
+// janitor removes multipart uploads nobody finished, and applies the
+// lifecycle rules of buckets once a day.
 func (s *Server) janitor() {
 	s.uploads.removeStale(s.cfg.Now())
 	ticker := time.NewTicker(time.Hour)
@@ -215,6 +236,7 @@ func (s *Server) janitor() {
 		select {
 		case <-ticker.C:
 			s.uploads.removeStale(s.cfg.Now())
+			s.sweepLifecycles()
 		case <-s.stopJanitor:
 			return
 		}
@@ -317,17 +339,21 @@ func (s *Server) recountLater(username string, quota quotafs.Quota) {
 
 // request is one signed request and the user it acts for.
 type request struct {
-	s        *Server
-	w        http.ResponseWriter
-	r        *http.Request
-	id       string
-	remote   string
-	auth     *authResult
-	username string
-	access   Access
-	quota    quotafs.Quota
-	readOnly bool
-	wrote    bool //Something changed: recount the quota afterwards
+	s          *Server
+	w          http.ResponseWriter
+	r          *http.Request
+	id         string
+	remote     string
+	bucketName string //The bucket the request names, "" for the service
+	key        string
+	hostBucket string //Set when the bucket came from the host name
+	corsRules  bool   //The bucket has CORS rules, which decide the CORS headers
+	auth       *authResult
+	username   string
+	access     Access
+	quota      quotafs.Quota
+	readOnly   bool
+	wrote      bool //Something changed: recount the quota afterwards
 }
 
 func newRequestID() string {
@@ -339,15 +365,16 @@ func newRequestID() string {
 // ServeHTTP answers one S3 request.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	q := &request{s: s, w: w, r: r, id: newRequestID(), remote: clientIP(r)}
+	q.bucketName, q.key, q.hostBucket = s.address(r)
 	header := w.Header()
 	header.Set("Server", "ArozOS")
 	header.Set("X-Amz-Request-Id", q.id)
 	header.Set("X-Amz-Id-2", q.id)
-	allowCORS(w, r)
 	if r.Method == http.MethodOptions {
-		preflight(w, r)
+		s.preflight(w, r, q.bucketName)
 		return
 	}
+	q.corsRules = s.applyCORS(w, r, q.bucketName)
 
 	if !addressAllowed(q.remote, s.cfg.AllowPublic) || (s.cfg.AllowIP != nil && !s.cfg.AllowIP(q.remote)) {
 		q.fail(errAccessDenied.with("Connections from this address are not allowed."))
@@ -358,7 +385,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		q.fail(errMissingAuth)
 		return
 	}
-	auth, apiErr := verifySignature(r, s.cfg.LookupKey, s.cfg.Now())
+	auth, apiErr := verifySignature(r, s.cfg.LookupKey, s.cfg.Now(), q.hostBucket)
 	if apiErr != nil {
 		if s.cfg.LogAuth != nil && (apiErr.Code == errSignatureMismatch.Code || apiErr.Code == errInvalidAccessKey.Code) {
 			s.cfg.LogAuth(attemptedUser(r, s.cfg.LookupKey), q.remote, false)
@@ -390,6 +417,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func attemptedUser(r *http.Request, lookup func(string) (*Credential, error)) string {
 	req := &sigV4Request{}
 	if isPresigned(r) {
+		req.algorithm = r.URL.Query().Get("X-Amz-Algorithm")
 		parseCredential(r.URL.Query().Get("X-Amz-Credential"), req)
 	} else if accessKey, _, ok := parseV2Header(r.Header.Get("Authorization")); ok {
 		req.accessKey = accessKey
@@ -407,11 +435,47 @@ func attemptedUser(r *http.Request, lookup func(string) (*Credential, error)) st
 	return req.accessKey
 }
 
-// route sends the request to the operation it names. Only path-style
-// addressing is served: /bucket/key.
+// address splits a request into its bucket and key. A host name below one
+// of the configured domains names the bucket (virtual hosted style); any
+// other request names it in the path (path style).
+func (s *Server) address(r *http.Request) (bucket, key, hostBucket string) {
+	path := strings.TrimPrefix(r.URL.Path, "/")
+	if hostBucket = s.hostBucket(r.Host); hostBucket != "" {
+		return hostBucket, path, hostBucket
+	}
+	bucket, key, _ = strings.Cut(path, "/")
+	return bucket, key, ""
+}
+
+// hostBucket is the bucket a host name below a configured domain names.
+func (s *Server) hostBucket(host string) string {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	for _, domain := range s.cfg.Domains {
+		domain = strings.ToLower(strings.Trim(strings.TrimSpace(domain), "."))
+		if domain != "" && strings.HasSuffix(host, "."+domain) {
+			return strings.TrimSuffix(host, "."+domain)
+		}
+	}
+	return ""
+}
+
+// withBucket finds the bucket of the request, then runs handler.
+func (q *request) withBucket(handler func(*bucketRef)) {
+	b, apiErr := q.bucket(q.bucketName)
+	if apiErr != nil {
+		q.fail(apiErr)
+		return
+	}
+	handler(b)
+}
+
+// route sends the request to the operation it names.
 func (q *request) route() {
 	r := q.r
-	bucket, key, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+	bucket, key := q.bucketName, q.key
 	query := subresources(r.URL.Query())
 	has := func(name string) bool { _, ok := query[name]; return ok }
 
@@ -431,22 +495,28 @@ func (q *request) route() {
 		case http.MethodGet:
 			q.getBucket(bucket, query, has)
 		case http.MethodPut:
-			if len(query) > 0 {
+			switch {
+			case has("cors"):
+				q.withBucket(q.putBucketCors)
+			case has("lifecycle"):
+				q.withBucket(q.putBucketLifecycle)
+			case len(query) > 0:
 				q.fail(errNotImplemented)
-				return
+			default:
+				q.createBucket(bucket)
 			}
-			q.createBucket(bucket)
 		case http.MethodDelete:
-			if len(query) > 0 {
-				//Removing a policy, CORS rules, tags, ... that never existed
-				if _, err := q.drive(bucket); err != nil {
-					q.fail(err)
-					return
-				}
-				q.w.WriteHeader(http.StatusNoContent)
-				return
+			switch {
+			case has("cors"):
+				q.withBucket(q.deleteBucketCors)
+			case has("lifecycle"):
+				q.withBucket(q.deleteBucketLifecycle)
+			case len(query) > 0:
+				//Removing a policy, tags, ... that never existed
+				q.withBucket(func(*bucketRef) { q.w.WriteHeader(http.StatusNoContent) })
+			default:
+				q.deleteBucket(bucket)
 			}
-			q.fail(errBucketNotDeletable)
 		case http.MethodPost:
 			if has("delete") {
 				q.deleteObjects(bucket)
@@ -464,6 +534,8 @@ func (q *request) route() {
 		switch {
 		case has("uploadId"):
 			q.listParts(bucket, key)
+		case has("attributes"):
+			q.getObjectAttributes(bucket, key)
 		case has("acl"):
 			q.objectACL(bucket, key)
 		case has("tagging"):
@@ -472,7 +544,7 @@ func (q *request) route() {
 				return
 			}
 			q.writeXML(http.StatusOK, tagging{Xmlns: s3Namespace})
-		case has("retention"), has("legal-hold"), has("torrent"), has("attributes"):
+		case has("retention"), has("legal-hold"), has("torrent"):
 			q.fail(errNotImplemented)
 		default:
 			q.getObject(bucket, key, false)
@@ -541,15 +613,32 @@ func (q *request) fail(err error) {
 		q.w.WriteHeader(apiErr.Status)
 		return
 	}
-	bucket, key, _ := strings.Cut(strings.TrimPrefix(q.r.URL.Path, "/"), "/")
+	q.drainBody()
 	q.writeXML(apiErr.Status, errorResponse{
 		Code:      apiErr.Code,
 		Message:   apiErr.Message,
 		Resource:  q.r.URL.Path,
 		RequestID: q.id,
-		Key:       key,
-		Bucket:    bucket,
+		Key:       q.key,
+		Bucket:    q.bucketName,
 	})
+}
+
+// maxErrorDrain is how much of the body of a refused upload is read before
+// the error is sent.
+const maxErrorDrain = 16 << 20
+
+// drainBody reads what is left of the body of a signed request that is
+// refused. A client still sending its body when the server answers sees a
+// reset connection instead of the error, which tells its user nothing.
+// That includes clients that asked for 100 Continue: the AWS SDK for Go
+// sends the body anyway. Bodies past maxErrorDrain and unsigned requests
+// get the error at once, and the connection closes.
+func (q *request) drainBody() {
+	if q.auth == nil || q.r.Body == nil || q.r.ContentLength == 0 || q.r.ContentLength > maxErrorDrain {
+		return
+	}
+	io.Copy(io.Discard, io.LimitReader(q.r.Body, maxErrorDrain))
 }
 
 // writeXML writes a response body.
@@ -609,32 +698,4 @@ func addressAllowed(address string, allowPublic bool) bool {
 	}
 	ip := net.ParseIP(address)
 	return ip != nil && (ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast())
-}
-
-// allowCORS lets browser based S3 clients read the responses. Requests are
-// signed, not authenticated by cookies, so this exposes nothing a page could
-// not reach without the keys.
-func allowCORS(w http.ResponseWriter, r *http.Request) {
-	origin := r.Header.Get("Origin")
-	if origin == "" {
-		return
-	}
-	header := w.Header()
-	header.Set("Access-Control-Allow-Origin", origin)
-	header.Add("Vary", "Origin")
-	header.Set("Access-Control-Expose-Headers", "ETag, Content-Length, Content-Range, Content-Type, Last-Modified, Accept-Ranges, x-amz-request-id, x-amz-id-2, x-amz-version-id, x-amz-checksum-crc32, x-amz-checksum-crc32c, x-amz-checksum-crc64nvme, x-amz-checksum-sha1, x-amz-checksum-sha256")
-}
-
-func preflight(w http.ResponseWriter, r *http.Request) {
-	header := w.Header()
-	if r.Header.Get("Origin") == "" {
-		w.WriteHeader(http.StatusOK)
-		return
-	}
-	header.Set("Access-Control-Allow-Methods", "GET, PUT, POST, DELETE, HEAD")
-	if requested := r.Header.Get("Access-Control-Request-Headers"); requested != "" {
-		header.Set("Access-Control-Allow-Headers", requested)
-	}
-	header.Set("Access-Control-Max-Age", "3600")
-	w.WriteHeader(http.StatusOK)
 }

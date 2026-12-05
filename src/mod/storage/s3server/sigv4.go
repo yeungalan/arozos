@@ -1,6 +1,7 @@
 package s3server
 
 import (
+	"crypto/ecdsa"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -16,7 +17,7 @@ import (
 	sigv4.go
 
 	AWS Signature Version 4, the way S3 clients prove who they are (the
-	older version 2 is in sigv2.go). The secret never travels: the client
+	older version 2 is in sigv2.go, the asymmetric version 4A in sigv4a.go). The secret never travels: the client
 	signs a canonical form of the request with a key derived from it, and the
 	server, which keeps the secret, signs the same form and compares. Both
 	the Authorization header and presigned URLs (the signature in the query
@@ -48,46 +49,62 @@ const (
 type authResult struct {
 	cred       *Credential
 	date       time.Time //The signing time the client gave
-	scope      string    //date/region/s3/aws4_request
+	scope      string    //date/region/s3/aws4_request, date/s3/aws4_request for 4A
 	signature  string    //Seed of the chunk signatures of a streamed body
 	signingKey []byte
-	payload    string //What x-amz-content-sha256 declared
+	pub        *ecdsa.PublicKey //Version 4A: the key chunk signatures are checked with
+	payload    string           //What x-amz-content-sha256 declared
 	presigned  bool
 }
 
 // sigV4Request is what the client put in the Authorization header or the
 // query string.
 type sigV4Request struct {
+	algorithm     string //AWS4-HMAC-SHA256 or AWS4-ECDSA-P256-SHA256
 	accessKey     string
 	date          string //yyyymmdd of the scope
-	region        string
+	region        string //Empty for version 4A
 	service       string
 	signedHeaders []string
 	signature     string
 }
 
-// parseCredential splits AKID/20130524/us-east-1/s3/aws4_request.
+// parseCredential splits AKID/20130524/us-east-1/s3/aws4_request, or
+// AKID/20130524/s3/aws4_request for version 4A.
 func parseCredential(credential string, req *sigV4Request) bool {
 	parts := strings.Split(strings.TrimSpace(credential), "/")
-	if len(parts) < 5 {
+	scopeParts := 4
+	if req.algorithm == signV4AAlgorithm {
+		scopeParts = 3
+	}
+	if len(parts) <= scopeParts {
 		return false
 	}
 	//An access key never holds a slash, but stay tolerant of one
 	n := len(parts)
-	req.accessKey = strings.Join(parts[:n-4], "/")
-	req.date, req.region, req.service = parts[n-4], parts[n-3], parts[n-2]
+	req.accessKey = strings.Join(parts[:n-scopeParts], "/")
+	req.date, req.service = parts[n-scopeParts], parts[n-2]
+	if scopeParts == 4 {
+		req.region = parts[n-3]
+	}
 	return parts[n-1] == scopeTerminator && req.accessKey != ""
 }
 
 // parseAuthorizationHeader reads
 // AWS4-HMAC-SHA256 Credential=..., SignedHeaders=..., Signature=...
+// (or AWS4-ECDSA-P256-SHA256 for version 4A).
 func parseAuthorizationHeader(header string) (*sigV4Request, *apiError) {
 	header = strings.TrimSpace(header)
-	if !strings.HasPrefix(header, signV4Algorithm+" ") {
+	req := &sigV4Request{}
+	for _, algorithm := range []string{signV4Algorithm, signV4AAlgorithm} {
+		if strings.HasPrefix(header, algorithm+" ") {
+			req.algorithm = algorithm
+		}
+	}
+	if req.algorithm == "" {
 		return nil, errUnsupportedAuth
 	}
-	req := &sigV4Request{}
-	fields := strings.Split(strings.TrimSpace(strings.TrimPrefix(header, signV4Algorithm)), ",")
+	fields := strings.Split(strings.TrimSpace(strings.TrimPrefix(header, req.algorithm)), ",")
 	for _, field := range fields {
 		name, value, ok := strings.Cut(strings.TrimSpace(field), "=")
 		if !ok {
@@ -121,20 +138,22 @@ func isSigned(r *http.Request) bool {
 }
 
 // verifySignature checks the signature of a request against the secret of
-// the access key it names. lookup resolves the access key.
-func verifySignature(r *http.Request, lookup func(string) (*Credential, error), now time.Time) (*authResult, *apiError) {
+// the access key it names. lookup resolves the access key; hostBucket is
+// the bucket named in the host name of a virtual hosted style request,
+// which version 2 signs as part of the path.
+func verifySignature(r *http.Request, lookup func(string) (*Credential, error), now time.Time, hostBucket string) (*authResult, *apiError) {
 	if isPresigned(r) {
 		return verifyPresigned(r, lookup, now)
 	}
 	header := r.Header.Get("Authorization")
 	if header == "" && isPresignedV2(r) {
-		return verifyPresignedV2(r, lookup, now)
+		return verifyPresignedV2(r, lookup, now, hostBucket)
 	}
 	if header == "" {
 		return nil, errMissingAuth
 	}
 	if strings.HasPrefix(header, signV2Prefix) {
-		return verifySignatureV2(r, lookup, now)
+		return verifySignatureV2(r, lookup, now, hostBucket)
 	}
 	req, apiErr := parseAuthorizationHeader(header)
 	if apiErr != nil {
@@ -160,6 +179,9 @@ func verifySignature(r *http.Request, lookup func(string) (*Credential, error), 
 	if date.UTC().Format(yyyymmdd) != req.date || req.service != serviceS3 {
 		return nil, errSignatureMismatch.with("The credential scope does not match the request date or service.")
 	}
+	if req.algorithm == signV4AAlgorithm && !signsHeader(req.signedHeaders, "x-amz-region-set") {
+		return nil, errMissingFields.with("Signature Version 4A requires a signed X-Amz-Region-Set header.")
+	}
 
 	cred, err := lookup(req.accessKey)
 	if err != nil || cred == nil {
@@ -178,7 +200,7 @@ func verifySignature(r *http.Request, lookup func(string) (*Credential, error), 
 		}
 	}
 
-	result, apiErr := checkSignature(r, req, cred, date, hashed, false)
+	result, apiErr := checkSignature(&requestForm{r: r, date: date}, req, cred, hashed)
 	if apiErr != nil {
 		return nil, apiErr
 	}
@@ -186,13 +208,22 @@ func verifySignature(r *http.Request, lookup func(string) (*Credential, error), 
 	return result, nil
 }
 
+func signsHeader(signed []string, name string) bool {
+	for _, header := range signed {
+		if strings.EqualFold(strings.TrimSpace(header), name) {
+			return true
+		}
+	}
+	return false
+}
+
 // verifyPresigned checks a URL signed with X-Amz-* query parameters.
 func verifyPresigned(r *http.Request, lookup func(string) (*Credential, error), now time.Time) (*authResult, *apiError) {
 	query := r.URL.Query()
-	if query.Get("X-Amz-Algorithm") != signV4Algorithm {
+	req := &sigV4Request{algorithm: query.Get("X-Amz-Algorithm")}
+	if req.algorithm != signV4Algorithm && req.algorithm != signV4AAlgorithm {
 		return nil, errUnsupportedAuth
 	}
-	req := &sigV4Request{}
 	if !parseCredential(query.Get("X-Amz-Credential"), req) {
 		return nil, errMissingFields.with("X-Amz-Credential is malformed.")
 	}
@@ -200,6 +231,9 @@ func verifyPresigned(r *http.Request, lookup func(string) (*Credential, error), 
 	req.signature = query.Get("X-Amz-Signature")
 	if req.signature == "" || query.Get("X-Amz-SignedHeaders") == "" {
 		return nil, errMissingFields.with("The presigned URL is missing X-Amz-Signature or X-Amz-SignedHeaders.")
+	}
+	if req.algorithm == signV4AAlgorithm && query.Get("X-Amz-Region-Set") == "" {
+		return nil, errMissingFields.with("A presigned URL of Signature Version 4A needs X-Amz-Region-Set.")
 	}
 
 	date, err := time.Parse(iso8601Format, query.Get("X-Amz-Date"))
@@ -232,7 +266,7 @@ func verifyPresigned(r *http.Request, lookup func(string) (*Credential, error), 
 	if hashed == "" {
 		hashed = unsignedPayload
 	}
-	result, apiErr := checkSignature(r, req, cred, date, hashed, true)
+	result, apiErr := checkSignature(&requestForm{r: r, date: date, presigned: true}, req, cred, hashed)
 	if apiErr != nil {
 		return nil, apiErr
 	}
@@ -241,24 +275,46 @@ func verifyPresigned(r *http.Request, lookup func(string) (*Credential, error), 
 	return result, nil
 }
 
+// requestForm is a request being verified: what its canonical forms are
+// made of.
+type requestForm struct {
+	r         *http.Request
+	date      time.Time
+	amzDate   string
+	presigned bool //The signature is in the query string, and left out of it
+}
+
+// canonicalRequests are the canonical requests a client may have signed,
+// one per form of the path (see candidateURIs).
+func (f *requestForm) canonicalRequests(req *sigV4Request, hashedPayload string) []string {
+	query := canonicalQueryString(f.r.URL.Query(), f.presigned)
+	headers := canonicalHeaders(f.r, req.signedHeaders)
+	signedHeaders := strings.Join(req.signedHeaders, ";")
+	requests := []string{}
+	for _, uri := range candidateURIs(f.r) {
+		requests = append(requests, strings.Join([]string{f.r.Method, uri, query, headers, signedHeaders, hashedPayload}, "\n"))
+	}
+	return requests
+}
+
 // checkSignature builds the string to sign and compares the signatures.
-func checkSignature(r *http.Request, req *sigV4Request, cred *Credential, date time.Time, hashedPayload string, presigned bool) (*authResult, *apiError) {
+func checkSignature(f *requestForm, req *sigV4Request, cred *Credential, hashedPayload string) (*authResult, *apiError) {
+	f.amzDate = f.date.UTC().Format(iso8601Format)
+	if req.algorithm == signV4AAlgorithm {
+		return checkSignatureV4A(f, req, cred, hashedPayload)
+	}
 	scope := strings.Join([]string{req.date, req.region, req.service, scopeTerminator}, "/")
 	key := deriveSigningKey(cred.Secret, req.date, req.region, req.service)
-	query := canonicalQueryString(r.URL.Query(), presigned)
-	headers := canonicalHeaders(r, req.signedHeaders)
-	signedHeaders := strings.Join(req.signedHeaders, ";")
 
 	//Clients encode the path by the rules of Amazon. Most send it as they
 	//signed it, but a proxy may have normalised it, so both are tried.
-	for _, uri := range candidateURIs(r) {
-		canonical := strings.Join([]string{r.Method, uri, query, headers, signedHeaders, hashedPayload}, "\n")
-		stringToSign := strings.Join([]string{signV4Algorithm, date.UTC().Format(iso8601Format), scope, sha256Hex([]byte(canonical))}, "\n")
+	for _, canonical := range f.canonicalRequests(req, hashedPayload) {
+		stringToSign := strings.Join([]string{signV4Algorithm, f.amzDate, scope, sha256Hex([]byte(canonical))}, "\n")
 		signature := hex.EncodeToString(hmacSHA256(key, []byte(stringToSign)))
 		if hmac.Equal([]byte(signature), []byte(strings.ToLower(req.signature))) {
 			return &authResult{
 				cred:       cred,
-				date:       date,
+				date:       f.date,
 				scope:      scope,
 				signature:  signature,
 				signingKey: key,

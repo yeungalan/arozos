@@ -138,7 +138,7 @@ func TestVerifySignatureV2Header(t *testing.T) {
 			for name, value := range tt.headers {
 				r.Header.Set(name, value)
 			}
-			result, apiErr := verifySignature(r, exampleLookup, tt.now)
+			result, apiErr := verifySignature(r, exampleLookup, tt.now, "")
 			if tt.want == nil {
 				if apiErr != nil {
 					t.Fatalf("verifySignature() = %v, want it to pass", apiErr)
@@ -181,7 +181,7 @@ func TestVerifyPresignedV2(t *testing.T) {
 			if !isSigned(r) {
 				t.Fatalf("isSigned() = false for %s", tt.target)
 			}
-			result, apiErr := verifySignature(r, exampleLookup, tt.now)
+			result, apiErr := verifySignature(r, exampleLookup, tt.now, "")
 			if tt.want == nil {
 				if apiErr != nil {
 					t.Fatalf("verifySignature() = %v, want it to pass", apiErr)

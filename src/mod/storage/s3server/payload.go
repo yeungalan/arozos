@@ -68,9 +68,10 @@ type payload struct {
 	sha     hash.Hash //Only when a SHA-256 of the body was signed
 	wantSHA string
 
-	checksum     hash.Hash //An x-amz-checksum-* header or trailer
-	checksumName string    //e.g. x-amz-checksum-crc32
-	wantChecksum string    //From the header; a trailer fills it at the end
+	checksum     hash.Hash            //An x-amz-checksum-* header or trailer
+	checksumName string               //e.g. x-amz-checksum-crc32
+	wantChecksum string               //From the header; a trailer fills it at the end
+	extra        map[string]hash.Hash //Checksums to record that the client did not send
 
 	chunked  *chunkedReader
 	declared int64 //Decoded length the client announced, -1 when unknown
@@ -101,9 +102,9 @@ func newPayload(r *http.Request, auth *authResult) (*payload, *apiError) {
 	}
 
 	switch auth.payload {
-	case streamingPayload, streamingPayloadTrail, streamingUnsignedTrail:
+	case streamingPayload, streamingPayloadTrail, streamingUnsignedTrail, streamingPayloadV4A, streamingPayloadV4ATrail:
 		signed := auth.payload != streamingUnsignedTrail
-		trailer := auth.payload != streamingPayload
+		trailer := auth.payload != streamingPayload && auth.payload != streamingPayloadV4A
 		p.chunked = newChunkedReader(body, auth, signed, trailer)
 		body = p.chunked
 		p.declared = -1
@@ -145,8 +146,41 @@ func (p *payload) Read(b []byte) (int, error) {
 		if p.checksum != nil {
 			p.checksum.Write(b[:n])
 		}
+		for _, h := range p.extra {
+			h.Write(b[:n])
+		}
 	}
 	return n, err
+}
+
+// sentAlgorithm is the checksum algorithm the client sent, "" for none.
+func (p *payload) sentAlgorithm() string {
+	return strings.TrimPrefix(p.checksumName, "x-amz-checksum-")
+}
+
+// compute asks for the checksum of an algorithm to be taken as well. Call
+// it before reading.
+func (p *payload) compute(algorithm string) {
+	if algorithm == "" || algorithm == p.sentAlgorithm() {
+		return
+	}
+	if h := newChecksum(algorithm); h != nil {
+		if p.extra == nil {
+			p.extra = map[string]hash.Hash{}
+		}
+		p.extra[algorithm] = h
+	}
+}
+
+// sum is the base64 checksum of what was read, "" if it was not taken.
+func (p *payload) sum(algorithm string) string {
+	if algorithm != "" && algorithm == p.sentAlgorithm() {
+		return base64.StdEncoding.EncodeToString(p.checksum.Sum(nil))
+	}
+	if h, ok := p.extra[algorithm]; ok {
+		return base64.StdEncoding.EncodeToString(h.Sum(nil))
+	}
+	return ""
 }
 
 // verify checks everything the client declared about the body. Call it once
@@ -179,14 +213,6 @@ func (p *payload) verify() *apiError {
 // etag is the MD5 of what was read, as S3 reports it for a single upload.
 func (p *payload) etag() string {
 	return hex.EncodeToString(p.md5.Sum(nil))
-}
-
-// checksumHeader is the checksum to echo back, if the client sent one.
-func (p *payload) checksumHeader() (string, string) {
-	if p.checksum == nil {
-		return "", ""
-	}
-	return p.checksumName, base64.StdEncoding.EncodeToString(p.checksum.Sum(nil))
 }
 
 // readAll reads a small body, such as the XML of a request, and verifies it.
@@ -305,12 +331,12 @@ func (c *chunkedReader) checkChunk() error {
 		c.chunkHash.Reset()
 		return nil
 	}
-	expected := c.auth.chunkSignature(c.previous, hex.EncodeToString(c.chunkHash.Sum(nil)))
+	next, ok := c.auth.verifyChunk(c.previous, hex.EncodeToString(c.chunkHash.Sum(nil)), c.want)
 	c.chunkHash.Reset()
-	if !hmacEqual(expected, c.want) {
+	if !ok {
 		return errChunkSignature
 	}
-	c.previous = expected
+	c.previous = next
 	return nil
 }
 
@@ -397,8 +423,7 @@ func (c *chunkedReader) readTrailers() error {
 		canonical.WriteString(name + ":" + value + "\n")
 	}
 	if c.signed && c.trailer && len(c.trailers) > 0 {
-		expected := c.auth.trailerSignature(c.previous, canonical.String())
-		if !hmacEqual(expected, signature) {
+		if !c.auth.verifyTrailer(c.previous, canonical.String(), signature) {
 			return errChunkSignature
 		}
 	}

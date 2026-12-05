@@ -2,6 +2,7 @@ package s3server
 
 import (
 	"crypto/md5"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
@@ -51,14 +52,30 @@ type uploadInfo struct {
 	Key       string
 	Username  string
 	Initiated time.Time
+	//What the object gets once complete
+	Headers           map[string]string `json:",omitempty"`
+	Class             string            `json:",omitempty"`
+	ChecksumAlgorithm string            //Always set: CRC64NVME unless the client chose
+	ChecksumType      string
+	ChecksumExplicit  bool   //The client chose the algorithm
+	SSEKey            string `json:",omitempty"` //Data key sealed with the customer key
 }
 
 // partInfo is an uploaded part.
 type partInfo struct {
-	Number  int
-	ETag    string //MD5, hex
-	Size    int64
-	ModTime time.Time
+	Number    int
+	ETag      string //MD5 of what is stored, hex
+	Size      int64  //As stored
+	PlainSize int64  //Before encryption
+	Checksum  string //In the algorithm of the upload
+	ModTime   time.Time
+}
+
+// partRecord is kept next to each part.
+type partRecord struct {
+	ETag      string `json:"etag"`
+	PlainSize int64  `json:"plain"`
+	Checksum  string `json:"checksum,omitempty"`
 }
 
 type uploadStore struct {
@@ -119,6 +136,10 @@ func (u *uploadStore) load(id, username, bucket, key string) (*uploadInfo, *apiE
 	if json.Unmarshal(data, &info) != nil || info.Username != username || info.Bucket != bucket || info.Key != key {
 		return nil, errNoSuchUpload
 	}
+	if !validChecksumAlgorithm(info.ChecksumAlgorithm) {
+		//Started by an older version, which recorded no checksum
+		info.ChecksumAlgorithm, info.ChecksumType, info.ChecksumExplicit = defaultChecksum, checksumFullObject, false
+	}
 	return &info, nil
 }
 
@@ -142,11 +163,15 @@ func (u *uploadStore) parts(id string) []partInfo {
 		if err != nil {
 			continue
 		}
-		etag, err := os.ReadFile(filepath.Join(u.dir(id), name+".md5"))
+		data, err := os.ReadFile(filepath.Join(u.dir(id), name+".json"))
 		if err != nil {
 			continue
 		}
-		parts = append(parts, partInfo{Number: number, ETag: string(etag), Size: info.Size(), ModTime: info.ModTime()})
+		var record partRecord
+		if json.Unmarshal(data, &record) != nil {
+			continue
+		}
+		parts = append(parts, partInfo{Number: number, ETag: record.ETag, Size: info.Size(), PlainSize: record.PlainSize, Checksum: record.Checksum, ModTime: info.ModTime()})
 	}
 	sort.Slice(parts, func(a, b int) bool { return parts[a].Number < parts[b].Number })
 	return parts
@@ -154,6 +179,17 @@ func (u *uploadStore) parts(id string) []partInfo {
 
 // list returns the uploads of a user in a bucket.
 func (u *uploadStore) list(username, bucket string) []uploadInfo {
+	uploads := []uploadInfo{}
+	for _, info := range u.listAll(username) {
+		if info.Bucket == bucket {
+			uploads = append(uploads, info)
+		}
+	}
+	return uploads
+}
+
+// listAll returns the uploads of a user, sorted by key and time.
+func (u *uploadStore) listAll(username string) []uploadInfo {
 	entries, err := os.ReadDir(u.root)
 	if err != nil {
 		return nil
@@ -165,7 +201,7 @@ func (u *uploadStore) list(username, bucket string) []uploadInfo {
 			continue
 		}
 		var info uploadInfo
-		if json.Unmarshal(data, &info) == nil && info.Username == username && info.Bucket == bucket {
+		if json.Unmarshal(data, &info) == nil && info.Username == username {
 			uploads = append(uploads, info)
 		}
 	}
@@ -224,12 +260,90 @@ func (q *request) createMultipartUpload(bucket, key string) {
 		q.fail(apiErr)
 		return
 	}
-	info := uploadInfo{ID: randomName() + randomName()[:8], Bucket: bucket, Key: key, Username: q.username, Initiated: q.s.cfg.Now().UTC()}
+	headers, apiErr := metadataFromRequest(q.r.Header)
+	if apiErr != nil {
+		q.fail(apiErr)
+		return
+	}
+	class, apiErr := storageClassFrom(q.r.Header)
+	if apiErr != nil {
+		q.fail(apiErr)
+		return
+	}
+	algorithm, kind, explicit, apiErr := multipartChecksum(q.r.Header)
+	if apiErr != nil {
+		q.fail(apiErr)
+		return
+	}
+	//Conditions are checked now, and again by CompleteMultipartUpload if
+	//it carries its own
+	conds, apiErr := writeConditions(q.r.Header)
+	if apiErr == nil {
+		apiErr = q.checkConditions(conds, obj)
+	}
+	if apiErr != nil {
+		q.fail(apiErr)
+		return
+	}
+	customer, apiErr := q.customerKey(sseHeader)
+	if apiErr != nil {
+		q.fail(apiErr)
+		return
+	}
+	info := uploadInfo{
+		ID:                randomName() + randomName()[:8],
+		Bucket:            bucket,
+		Key:               key,
+		Username:          q.username,
+		Initiated:         q.s.cfg.Now().UTC(),
+		Headers:           headers,
+		Class:             class,
+		ChecksumAlgorithm: algorithm,
+		ChecksumType:      kind,
+		ChecksumExplicit:  explicit,
+	}
+	if customer != nil {
+		if info.SSEKey, apiErr = sealedNewKey(customer); apiErr != nil {
+			q.fail(apiErr)
+			return
+		}
+	}
 	if err := q.s.uploads.create(info); err != nil {
 		q.fail(err)
 		return
 	}
+	h := q.w.Header()
+	if explicit {
+		h.Set("X-Amz-Checksum-Algorithm", strings.ToUpper(algorithm))
+		h.Set("X-Amz-Checksum-Type", kind)
+	}
+	customer.writeHeaders(h)
 	q.writeXML(http.StatusOK, initiateMultipartUploadResult{Xmlns: s3Namespace, Bucket: bucket, Key: key, UploadID: info.ID})
+}
+
+// sealedNewKey makes a data key and seals it with the customer key.
+func sealedNewKey(customer *customerKey) (string, *apiError) {
+	sealed, err := sealDataKey(customer, newDataKey())
+	return sealed, toAPIError(err)
+}
+
+// uploadDataKey opens the data key of an encrypted upload with the key a
+// part request gave.
+func (q *request) uploadDataKey(info *uploadInfo) ([]byte, *customerKey, *apiError) {
+	customer, apiErr := q.customerKey(sseHeader)
+	if apiErr != nil {
+		return nil, nil, apiErr
+	}
+	switch {
+	case info.SSEKey == "" && customer != nil:
+		return nil, nil, errInvalidRequest.with("The multipart upload initiate did not request encryption, so its parts cannot be encrypted.")
+	case info.SSEKey == "":
+		return nil, nil, nil
+	case customer == nil:
+		return nil, nil, errInvalidRequest.with("The multipart upload initiate requested encryption. Subsequent part requests must include the appropriate encryption parameters.")
+	}
+	dataKey, apiErr := openDataKey(customer, info.SSEKey)
+	return dataKey, customer, apiErr
 }
 
 // partArguments reads uploadId and partNumber.
@@ -258,19 +372,27 @@ func (q *request) uploadPart(bucket, key string) {
 		q.fail(apiErr)
 		return
 	}
+	dataKey, customer, apiErr := q.uploadDataKey(info)
+	if apiErr != nil {
+		q.fail(apiErr)
+		return
+	}
 
-	var src io.Reader
+	//plain delivers the data of the part, before any encryption
+	var plain io.Reader
 	var verify func() *apiError
 	declared := int64(-1)
-	var md5Of func() string
+	var plainMD5, checksumOf func() string
+	responseAlgorithm := ""
+	var sent *payload
 	copying := q.r.Header.Get("X-Amz-Copy-Source") != ""
 	if copying {
-		source, sourceInfo, apiErr := q.sourceObject()
+		source, apiErr := q.sourceObject()
 		if apiErr != nil {
 			q.fail(apiErr)
 			return
 		}
-		if source.folder {
+		if source.obj.folder {
 			q.fail(errInvalidRequest.with("A folder cannot be copied into a part."))
 			return
 		}
@@ -278,12 +400,12 @@ func (q *request) uploadPart(bucket, key string) {
 			q.fail(apiErr)
 			return
 		}
-		first, last, apiErr := copyRange(q.r.Header.Get("X-Amz-Copy-Source-Range"), sourceInfo.Size())
+		first, last, apiErr := copyRange(q.r.Header.Get("X-Amz-Copy-Source-Range"), source.size())
 		if apiErr != nil {
 			q.fail(apiErr)
 			return
 		}
-		content, err := openSeeker(source.fsh, source.rpath, sourceInfo.Size())
+		content, _, err := q.openContent(source.obj, source.info, source.meta, source.dataKey)
 		if err != nil {
 			q.fail(err)
 			return
@@ -293,24 +415,50 @@ func (q *request) uploadPart(bucket, key string) {
 			q.fail(err)
 			return
 		}
-		declared = last - first + 1
-		hasher := md5.New()
-		counted := &countingReader{r: io.TeeReader(io.LimitReader(content, declared), hasher)}
-		src = counted
+		want := last - first + 1
+		hasher, checksum := md5.New(), newChecksum(info.ChecksumAlgorithm)
+		counted := &countingReader{r: io.TeeReader(io.TeeReader(io.LimitReader(content, want), hasher), checksum)}
+		plain, declared = counted, want
 		verify = func() *apiError {
-			if counted.n != declared {
+			if counted.n != want {
 				return errInternal.with("The source file changed while it was being copied.")
 			}
 			return nil
 		}
-		md5Of = func() string { return hex.EncodeToString(hasher.Sum(nil)) }
+		plainMD5 = func() string { return hex.EncodeToString(hasher.Sum(nil)) }
+		checksumOf = func() string { return base64.StdEncoding.EncodeToString(checksum.Sum(nil)) }
 	} else {
 		p, apiErr := newPayload(q.r, q.auth)
 		if apiErr != nil {
 			q.fail(apiErr)
 			return
 		}
-		src, verify, declared, md5Of = p, p.verify, p.declared, p.etag
+		if sent := p.sentAlgorithm(); sent != "" && sent != info.ChecksumAlgorithm && info.ChecksumExplicit {
+			q.fail(errInvalidRequest.with("Checksum Type mismatch occurred, expected checksum Type: " + info.ChecksumAlgorithm + ", actual checksum Type: " + sent))
+			return
+		}
+		p.compute(info.ChecksumAlgorithm)
+		responseAlgorithm = p.sentAlgorithm()
+		if responseAlgorithm == "" && info.ChecksumExplicit {
+			responseAlgorithm = info.ChecksumAlgorithm
+		}
+		plain, verify, declared, plainMD5, sent = p, p.verify, p.declared, p.etag, p
+		checksumOf = func() string { return p.sum(info.ChecksumAlgorithm) }
+	}
+
+	countedPlain := &countingReader{r: plain}
+	var stream io.Reader = countedPlain
+	storedMD5 := md5.New()
+	if dataKey != nil {
+		encrypter, err := newSSEEncrypter(countedPlain, dataKey, uint32(number))
+		if err != nil {
+			q.fail(err)
+			return
+		}
+		stream = io.TeeReader(encrypter, storedMD5)
+		if declared >= 0 {
+			declared = sseStoredSize(declared)
+		}
 	}
 
 	//The parts so far, and this one, must fit in the quota once joined
@@ -335,7 +483,7 @@ func (q *request) uploadPart(bucket, key string) {
 		return
 	}
 	defer os.Remove(tmp.Name())
-	_, err = io.Copy(tmp, src)
+	_, err = io.Copy(tmp, stream)
 	if closeErr := tmp.Close(); err == nil {
 		err = closeErr
 	}
@@ -347,7 +495,15 @@ func (q *request) uploadPart(bucket, key string) {
 		q.fail(apiErr)
 		return
 	}
-	etag := md5Of()
+	record := partRecord{ETag: plainMD5(), PlainSize: countedPlain.n, Checksum: checksumOf()}
+	if dataKey != nil {
+		record.ETag = hex.EncodeToString(storedMD5.Sum(nil))
+	}
+	recordData, err := json.Marshal(record)
+	if err != nil {
+		q.fail(err)
+		return
+	}
 
 	q.s.uploads.mu.Lock()
 	defer q.s.uploads.mu.Unlock()
@@ -356,7 +512,7 @@ func (q *request) uploadPart(bucket, key string) {
 		q.fail(errNoSuchUpload)
 		return
 	}
-	if err := os.WriteFile(filepath.Join(dir, partName(number)+".md5"), []byte(etag), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, partName(number)+".json"), recordData, 0600); err != nil {
 		q.fail(err)
 		return
 	}
@@ -364,11 +520,20 @@ func (q *request) uploadPart(bucket, key string) {
 		q.fail(err)
 		return
 	}
+	h := q.w.Header()
+	customer.writeHeaders(h)
 	if copying {
-		q.writeXML(http.StatusOK, copyPartResult{Xmlns: s3Namespace, LastModified: xmlTime(time.Now()), ETag: `"` + etag + `"`})
+		result := copyPartResult{Xmlns: s3Namespace, LastModified: xmlTime(time.Now()), ETag: `"` + record.ETag + `"`}
+		if info.ChecksumExplicit {
+			result.set(info.ChecksumAlgorithm, record.Checksum)
+		}
+		q.writeXML(http.StatusOK, result)
 		return
 	}
-	q.w.Header().Set("ETag", `"`+etag+`"`)
+	if responseAlgorithm != "" {
+		h.Set("x-amz-checksum-"+responseAlgorithm, sent.sum(responseAlgorithm))
+	}
+	h.Set("ETag", `"`+record.ETag+`"`)
 	q.w.WriteHeader(http.StatusOK)
 }
 
@@ -448,6 +613,11 @@ func (q *request) completeMultipartUpload(bucket, key string) {
 		q.fail(apiErr)
 		return
 	}
+	conds, apiErr := writeConditions(q.r.Header)
+	if apiErr != nil {
+		q.fail(apiErr)
+		return
+	}
 	body, apiErr := readAll(q.r, q.auth, maxXMLBody)
 	if apiErr != nil {
 		q.fail(apiErr)
@@ -456,6 +626,24 @@ func (q *request) completeMultipartUpload(bucket, key string) {
 	var req completeMultipartUpload
 	if err := xml.Unmarshal(body, &req); err != nil || len(req.Parts) == 0 {
 		q.fail(errMalformedXML)
+		return
+	}
+	//The key is not needed to join encrypted parts, but must be right if given
+	if customer, apiErr := q.customerKey(sseHeader); apiErr != nil {
+		q.fail(apiErr)
+		return
+	} else if customer != nil && info.SSEKey != "" {
+		if _, apiErr := openDataKey(customer, info.SSEKey); apiErr != nil {
+			q.fail(apiErr)
+			return
+		}
+	}
+	if kind := strings.ToUpper(strings.TrimSpace(q.r.Header.Get("X-Amz-Checksum-Type"))); kind != "" && kind != info.ChecksumType {
+		q.fail(errInvalidRequest.with("The upload was created using the " + info.ChecksumType + " checksum mode. The complete request must use the same checksum mode."))
+		return
+	}
+	if apiErr := q.checkConditions(conds, obj); apiErr != nil {
+		q.fail(apiErr)
 		return
 	}
 
@@ -468,7 +656,9 @@ func (q *request) completeMultipartUpload(bucket, key string) {
 
 	numbers := []int{}
 	digests := md5.New()
-	total := int64(0)
+	total, plainTotal := int64(0), int64(0)
+	parts := []partMeta{}
+	checksums := []string{}
 	for i, part := range req.Parts {
 		if i > 0 && part.PartNumber <= req.Parts[i-1].PartNumber {
 			q.fail(errInvalidPartOrder)
@@ -479,12 +669,45 @@ func (q *request) completeMultipartUpload(bucket, key string) {
 			q.fail(errInvalidPart)
 			return
 		}
+		if algorithm, value := part.given(); algorithm != "" && (algorithm != info.ChecksumAlgorithm || !sameChecksum(value, have.Checksum)) {
+			q.fail(errInvalidPart.with("The checksum of part " + strconv.Itoa(part.PartNumber) + " does not match the one it was uploaded with."))
+			return
+		}
 		raw, _ := hex.DecodeString(have.ETag)
 		digests.Write(raw)
 		numbers = append(numbers, part.PartNumber)
 		total += have.Size
+		plainTotal += have.PlainSize
+		parts = append(parts, partMeta{Number: have.Number, Size: have.PlainSize, ETag: have.ETag, Checksum: have.Checksum})
+		checksums = append(checksums, have.Checksum)
+	}
+	if text := q.r.Header.Get("X-Amz-Mp-Object-Size"); text != "" {
+		if size, err := strconv.ParseInt(text, 10, 64); err != nil || size != plainTotal {
+			q.fail(errInvalidRequest.with("The provided x-amz-mp-object-size header value " + text + " does not match the size of the parts."))
+			return
+		}
 	}
 	etag := hex.EncodeToString(digests.Sum(nil)) + "-" + strconv.Itoa(len(numbers))
+
+	checksum := &checksumValue{Algorithm: info.ChecksumAlgorithm, Type: info.ChecksumType}
+	if info.ChecksumType == checksumComposite {
+		checksum.Parts = len(parts)
+		checksum.Value, apiErr = compositeChecksum(info.ChecksumAlgorithm, checksums)
+	} else {
+		checksum.Value, apiErr = fullObjectChecksum(info.ChecksumAlgorithm, parts)
+	}
+	if apiErr != nil {
+		q.fail(apiErr)
+		return
+	}
+	if given := q.r.Header.Get("x-amz-checksum-" + info.ChecksumAlgorithm); given != "" && !sameChecksum(given, checksum.Value) {
+		q.fail(errBadDigest.with("The " + strings.ToUpper(info.ChecksumAlgorithm) + " you specified did not match the calculated checksum."))
+		return
+	}
+	meta := &objectMeta{ETag: etag, Headers: info.Headers, Class: info.Class, Checksum: checksum, Parts: parts}
+	if info.SSEKey != "" {
+		meta.SSE = &sseMeta{Key: info.SSEKey, Size: plainTotal}
+	}
 
 	//Joining big files takes a while: S3 then sends 200 at once and keeps
 	//the connection busy with whitespace until the result (or an error)
@@ -496,12 +719,18 @@ func (q *request) completeMultipartUpload(bucket, key string) {
 		reader := &partsReader{dir: q.s.uploads.dir(info.ID), numbers: numbers}
 		defer reader.Close()
 		counted := &countingReader{r: reader}
-		done <- q.writeObject(obj, counted, total, func() *apiError {
-			if counted.n != total {
-				return errInternal.with("A part changed while the upload was completed.")
-			}
-			return nil
+		_, apiErr := q.writeObject(obj, counted, writeOptions{
+			declared:   total,
+			conditions: conds,
+			verify: func() *apiError {
+				if counted.n != total {
+					return errInternal.with("A part changed while the upload was completed.")
+				}
+				return nil
+			},
+			meta: func() (*objectMeta, *apiError) { return meta, nil },
 		})
+		done <- apiErr
 	}()
 
 	started := false
@@ -534,16 +763,13 @@ wait:
 		q.s.uploads.mu.Lock()
 		q.s.uploads.remove(info.ID)
 		q.s.uploads.mu.Unlock()
-		if newInfo, err := obj.fsh.FileSystemAbstraction.Stat(obj.rpath); err == nil {
-			q.s.etags.put(obj.fsh, q.username, key, newInfo, etag)
-		}
 	}
 	if !started {
 		if result != nil {
 			q.fail(result)
 			return
 		}
-		q.writeXML(http.StatusOK, q.completeResult(bucket, key, etag))
+		q.writeXML(http.StatusOK, q.completeResult(bucket, key, meta))
 		return
 	}
 	//The status is sent already: the outcome goes in the body
@@ -551,18 +777,26 @@ wait:
 	if result != nil {
 		data, _ = xml.Marshal(errorResponse{Code: result.Code, Message: result.Message, Resource: q.r.URL.Path, RequestID: q.id, Key: key, Bucket: bucket})
 	} else {
-		data, _ = xml.Marshal(q.completeResult(bucket, key, etag))
+		data, _ = xml.Marshal(q.completeResult(bucket, key, meta))
 	}
 	q.w.Write(data)
 }
 
-func (q *request) completeResult(bucket, key, etag string) completeMultipartUploadResult {
+func (q *request) completeResult(bucket, key string, meta *objectMeta) completeMultipartUploadResult {
 	scheme := "http"
 	if q.r.TLS != nil {
 		scheme = "https"
 	}
 	location := (&url.URL{Scheme: scheme, Host: q.r.Host, Path: "/" + bucket + "/" + key}).String()
-	return completeMultipartUploadResult{Xmlns: s3Namespace, Location: location, Bucket: bucket, Key: key, ETag: `"` + etag + `"`}
+	if q.hostBucket != "" {
+		location = (&url.URL{Scheme: scheme, Host: q.r.Host, Path: "/" + key}).String()
+	}
+	result := completeMultipartUploadResult{Xmlns: s3Namespace, Location: location, Bucket: bucket, Key: key, ETag: `"` + meta.ETag + `"`}
+	if c := meta.Checksum; c != nil {
+		result.set(c.Algorithm, c.headerValue())
+		result.ChecksumType = c.Type
+	}
+	return result
 }
 
 // abortMultipartUpload answers DELETE ?uploadId.
@@ -613,6 +847,9 @@ func (q *request) listParts(bucket, key string) {
 		MaxParts:         maxParts,
 		Parts:            []partEntry{},
 	}
+	if info.ChecksumExplicit {
+		result.ChecksumAlgorithm, result.ChecksumType = strings.ToUpper(info.ChecksumAlgorithm), info.ChecksumType
+	}
 	for _, part := range q.s.uploads.parts(info.ID) {
 		if part.Number <= marker {
 			continue
@@ -621,7 +858,11 @@ func (q *request) listParts(bucket, key string) {
 			result.IsTruncated = true
 			break
 		}
-		result.Parts = append(result.Parts, partEntry{PartNumber: part.Number, LastModified: xmlTime(part.ModTime), ETag: `"` + part.ETag + `"`, Size: part.Size})
+		entry := partEntry{PartNumber: part.Number, LastModified: xmlTime(part.ModTime), ETag: `"` + part.ETag + `"`, Size: part.PlainSize}
+		if info.ChecksumExplicit {
+			entry.set(info.ChecksumAlgorithm, part.Checksum)
+		}
+		result.Parts = append(result.Parts, entry)
 		result.NextPartNumberMarker = part.Number
 	}
 	q.writeXML(http.StatusOK, result)
@@ -635,18 +876,34 @@ func (q *request) listMultipartUploads(bucket string, query url.Values) {
 			maxUploads = n
 		}
 	}
-	prefix := query.Get("prefix")
+	encoding := query.Get("encoding-type")
+	if encoding != "" && encoding != "url" {
+		q.fail(errInvalidArgument.with("Invalid Encoding Method specified in Request"))
+		return
+	}
+	encode := func(s string) string {
+		if encoding == "url" {
+			return awsURIEncode(s, false)
+		}
+		return s
+	}
+	prefix, delimiter := query.Get("prefix"), query.Get("delimiter")
 	keyMarker, idMarker := query.Get("key-marker"), query.Get("upload-id-marker")
 	result := listMultipartUploadsResult{
 		Xmlns:          s3Namespace,
 		Bucket:         bucket,
-		KeyMarker:      keyMarker,
+		KeyMarker:      encode(keyMarker),
 		UploadIDMarker: idMarker,
-		Prefix:         prefix,
+		Prefix:         encode(prefix),
+		Delimiter:      encode(delimiter),
 		MaxUploads:     maxUploads,
+		EncodingType:   encoding,
 		Uploads:        []uploadEntry{},
+		CommonPrefixes: []commonPrefix{},
 	}
 	seenID := false
+	lastPrefix := ""
+	count := 0
 	for _, upload := range q.s.uploads.list(q.username, bucket) {
 		if !strings.HasPrefix(upload.Key, prefix) {
 			continue
@@ -658,19 +915,45 @@ func (q *request) listMultipartUploads(bucket string, query url.Values) {
 				continue
 			}
 		}
-		if len(result.Uploads) == maxUploads {
+		//Keys the delimiter cuts roll up into a common prefix
+		if delimiter != "" {
+			if i := strings.Index(upload.Key[len(prefix):], delimiter); i >= 0 {
+				common := upload.Key[:len(prefix)+i+len(delimiter)]
+				if common == lastPrefix || (keyMarker != "" && common <= keyMarker) {
+					continue
+				}
+				if count == maxUploads {
+					result.IsTruncated = true
+					break
+				}
+				lastPrefix = common
+				count++
+				result.CommonPrefixes = append(result.CommonPrefixes, commonPrefix{Prefix: encode(common)})
+				result.NextKeyMarker, result.NextUploadIDMarker = encode(common), ""
+				continue
+			}
+		}
+		if count == maxUploads {
 			result.IsTruncated = true
 			break
 		}
-		result.Uploads = append(result.Uploads, uploadEntry{
-			Key:          upload.Key,
+		count++
+		entry := uploadEntry{
+			Key:          encode(upload.Key),
 			UploadID:     upload.ID,
 			Initiator:    q.owner(),
 			Owner:        q.owner(),
 			StorageClass: storageClass,
 			Initiated:    xmlTime(upload.Initiated),
-		})
-		result.NextKeyMarker, result.NextUploadIDMarker = upload.Key, upload.ID
+		}
+		if upload.Class != "" {
+			entry.StorageClass = upload.Class
+		}
+		if upload.ChecksumExplicit {
+			entry.ChecksumAlgorithm, entry.ChecksumType = strings.ToUpper(upload.ChecksumAlgorithm), upload.ChecksumType
+		}
+		result.Uploads = append(result.Uploads, entry)
+		result.NextKeyMarker, result.NextUploadIDMarker = encode(upload.Key), upload.ID
 	}
 	q.writeXML(http.StatusOK, result)
 }
