@@ -29,7 +29,7 @@
         var st = {
             kind: kind, camOn: kind !== "screen" && kind !== "audio", micOn: true, camId: localStorage.getItem("reelstudio.camId") || "", micId: localStorage.getItem("reelstudio.micId") || "",
             cam: null, mic: null, screen: null, mixed: null, recorders: [], chunks: [[], []], blobs: null, t0: 0, timer: 0, recording: false, script: localStorage.getItem("reelstudio.script") || "", showScript: false,
-            ac: null, analyser: null, raf: 0, fit: null
+            ac: null, analyser: null, raf: 0, fit: null, closed: false
         };
         //Screen recordings start as soon as sharing begins: the browser usually switches to the shared tab or window
         var autoStart = kind === "screen" || kind === "screencam";
@@ -58,27 +58,50 @@
             var box = RS.el("div", { class: "rec-allow", html: '<div class="circle" style="color:#14121c">' + RS.icon(icon, "xl") + "</div><h3>Enable your " + what + "</h3><p>To record, allow access when your browser asks.</p>" +
                 (autoStart ? "<p>You will choose a screen, window or tab to share next. Recording starts as soon as you choose; stop it here or with your browser's Stop sharing button.</p>" : "") });
             var b = RS.el("button", { class: "btn primary", text: "Allow", style: { marginTop: "14px" } });
-            b.addEventListener("click", function () { b.disabled = true; begin().catch(function (e) { b.disabled = false; failed(e); }); });
+            b.addEventListener("click", function () { b.disabled = true; begin(); });
             box.appendChild(b);
             view.appendChild(box);
             bar.appendChild(RS.el("div", { class: "rec-legal", html: RS.icon("info") + "<span>Recordings stay in this project and are saved to your Reel Studio/Recordings folder.</span>" }));
         }
         function failed(e) {
-            var msg = e && e.name === "NotAllowedError" ? "Access was blocked. Allow the camera, microphone or screen in your browser settings and try again." :
-                (e && e.name === "NotFoundError" ? "No camera or microphone was found." : "Could not start recording: " + (e && e.message || e));
-            RS.toast(msg, { kind: "error", time: 5000 });
+            var name = e && e.name, text = e && e.message || String(e), msg;
+            if (name === "NotAllowedError" && /system/i.test(text)) {
+                //Chromium's answer when the operating system refuses screen capture
+                msg = "Your computer blocked screen capture. Allow your browser to record the screen in the system privacy settings (on a Mac: System Settings, Privacy & Security, Screen & System Audio Recording), restart the browser and try again.";
+            } else if (name === "NotAllowedError" && e.screen) {
+                msg = "No screen was shared. Choose Allow to pick a screen, window or tab again.";
+            } else if (name === "NotAllowedError") {
+                msg = "Access was blocked. Allow the camera, microphone or screen in your browser settings and try again.";
+            } else if (name === "NotFoundError") {
+                msg = e.screen ? "Your browser found nothing to share." : "No camera or microphone was found.";
+            } else {
+                msg = "Could not start recording: " + text;
+            }
+            RS.toast(msg, { kind: "error", time: 7000 });
         }
 
+        /* Ask for the devices, show the preview and, for screen recordings, start at once.
+           A failure (a cancelled screen picker included) goes back to the first page. */
         function begin() {
             return acquire().then(function () {
+                //Closed while the browser was asking
+                if (st.closed) { stopStreams(); return; }
                 readyState();
                 if (autoStart) { start(); }
+            }).catch(function (e) {
+                stopStreams();
+                if (st.closed) { return; }
+                allowState();
+                failed(e);
             });
         }
         function acquire() {
             var md = navigator.mediaDevices;
             var micP = st.micOn ? md.getUserMedia({ audio: st.micId ? { deviceId: { exact: st.micId }, echoCancellation: true, noiseSuppression: true } : { echoCancellation: true, noiseSuppression: true } }).catch(function (e) {
+                //A saved microphone that is gone: try the default one
                 if (st.micId) { st.micId = ""; return md.getUserMedia({ audio: true }); }
+                throw e;
+            }).catch(function (e) {
                 if (kind === "audio") { throw e; }
                 st.micOn = false;
                 return null;
@@ -86,21 +109,60 @@
             return micP.then(function (mic) {
                 st.mic = mic;
                 if (kind === "audio") { return null; }
-                var camP = (kind === "camera" || kind === "screencam") && st.camOn ? md.getUserMedia({ video: st.camId ? { deviceId: { exact: st.camId }, width: { ideal: 1920 }, height: { ideal: 1080 } } : { width: { ideal: 1920 }, height: { ideal: 1080 } } }).catch(function (e) {
+                var size = { width: { ideal: 1920 }, height: { ideal: 1080 } };
+                var camP = (kind === "camera" || kind === "screencam") && st.camOn ? md.getUserMedia({ video: st.camId ? Object.assign({ deviceId: { exact: st.camId } }, size) : size }).catch(function (e) {
+                    if (st.camId) { st.camId = ""; return md.getUserMedia({ video: size }); }
+                    throw e;
+                }).catch(function (e) {
                     if (kind === "camera") { throw e; }
                     st.camOn = false;
                     return null;
                 }) : Promise.resolve(null);
                 return camP.then(function (cam) {
                     st.cam = cam;
-                    if (kind === "screen" || kind === "screencam") {
-                        return md.getDisplayMedia({ video: { frameRate: 30 }, audio: true }).then(function (scr) {
-                            st.screen = scr;
-                            scr.getVideoTracks()[0].addEventListener("ended", function () { if (st.recording) { stop(); } });
-                        });
-                    }
+                    if ((kind === "screen" || kind === "screencam") && !st.closed) { return shareScreen(); }
                     return null;
                 });
+            });
+        }
+
+        /* The options of the screen picker. All but frameRate are hints for Chromium
+           browsers (others ignore them): open on the Entire screen page rather than
+           on browser tabs, list this tab as well, offer the computer's sound and let
+           the shared tab be switched while recording. */
+        function displayOptions() {
+            return {
+                video: { displaySurface: "monitor", frameRate: 30 },
+                audio: true,
+                selfBrowserSurface: "include",
+                surfaceSwitching: "include",
+                systemAudio: "include",
+                monitorTypeSurfaces: "include"
+            };
+        }
+        function shareScreen() {
+            return navigator.mediaDevices.getDisplayMedia(displayOptions()).catch(function (e) {
+                //Firefox and Safari open the picker only straight after a click, and answering the microphone prompt first can use that click up
+                if (e && (e.name === "InvalidStateError" || e.name === "InvalidAccessError")) { return pickScreen(); }
+                throw e;
+            }).then(function (scr) {
+                st.screen = scr;
+                scr.getVideoTracks()[0].addEventListener("ended", function () { if (st.recording) { stop(); } });
+            }, function (e) {
+                throw { name: e && e.name, message: e && e.message || String(e), screen: true };
+            });
+        }
+        function pickScreen() {
+            return new Promise(function (resolve, reject) {
+                view.innerHTML = "";
+                var box = RS.el("div", { class: "rec-allow", html: '<div class="circle" style="color:#14121c">' + RS.icon("screen", "xl") + "</div><h3>Choose what to share</h3><p>Your browser opens its screen picker only when you click.</p>" });
+                var b = RS.el("button", { class: "btn primary", text: "Choose screen", style: { marginTop: "14px" } });
+                b.addEventListener("click", function () {
+                    b.disabled = true;
+                    navigator.mediaDevices.getDisplayMedia(displayOptions()).then(resolve, reject);
+                });
+                box.appendChild(b);
+                view.appendChild(box);
             });
         }
 
@@ -217,7 +279,7 @@
         }
         function restart() {
             stopStreams();
-            begin().catch(failed);
+            begin();
         }
         function buildBar() {
             bar.innerHTML = "";
@@ -327,7 +389,7 @@
             bar.innerHTML = "";
             bar.appendChild(RS.el("div", { class: "rec-timer", html: "<span>" + RS.fmtClock(dur) + "</span>" }));
             var retake = RS.el("button", { class: "btn secondary", html: RS.icon("reset") + "Retake recording" });
-            retake.addEventListener("click", function () { URL.revokeObjectURL(url); st.blobs = null; begin().catch(failed); });
+            retake.addEventListener("click", function () { URL.revokeObjectURL(url); st.blobs = null; begin(); });
             var save = RS.el("button", { class: "btn primary", html: RS.icon("check") + "Save and edit" });
             save.addEventListener("click", function () { URL.revokeObjectURL(url); saveRecording(mime); modal.close(); });
             bar.appendChild(retake);
@@ -375,6 +437,7 @@
             if (st.ac) { st.ac.close(); st.ac = null; }
         }
         function cleanup() {
+            st.closed = true;
             if (ro) { ro.disconnect(); }
             st.fit = null;
             if (st.recording) { st.recording = false; clearInterval(st.timer); st.recorders.forEach(function (r) { try { r.stop(); } catch (e) { /* stopped */ } }); }
