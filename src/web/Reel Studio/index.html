@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <title>Reel Studio</title>
+    <link rel="icon" href="img/logo.svg">
+    <link rel="stylesheet" href="css/editor.css">
+    <script src="../script/jquery.min.js"></script>
+    <script src="../script/ao_module.js"></script>
+</head>
+<body>
+<div id="app">
+    <header id="topbar">
+        <button class="icon-btn" id="btnApps" data-icon="apps" data-tip="Your projects" data-tip-pos="bottom" aria-label="Your projects"></button>
+        <div class="brand"><img src="img/logo.svg" alt=""><span>Reel Studio</span></div>
+        <button class="proj-name" id="projectName" data-tip="Project name" data-tip-pos="bottom" aria-label="Project name"><span id="projectNameText">My video</span><span data-icon="caret-down"></span></button>
+        <span class="icon-btn" id="cloudStatus" data-icon="cloud-off" data-tip="Not saved yet" data-tip-pos="bottom" tabindex="0"></span>
+        <div class="spacer"></div>
+        <button class="top-pill" id="btnShortcuts" data-tip="Keyboard shortcuts" data-keys="CTRL + /" data-tip-pos="bottom"><span data-icon="keyboard"></span><span>Keyboard shortcuts</span></button>
+        <button class="icon-btn" id="btnOpenProject" data-icon="link" data-tip="Open or share a project" data-tip-pos="bottom" aria-label="Open or share a project"></button>
+        <button class="icon-btn" id="btnSettings" data-icon="gear" data-tip="Settings" data-tip-pos="bottom" aria-label="Settings"></button>
+        <button class="icon-btn" id="btnHelp" data-icon="help" data-tip="Help" data-tip-pos="bottom" aria-label="Help"></button>
+        <div id="avatar" data-tip="Account" data-tip-pos="bottom"></div>
+    </header>
+
+    <div id="workspace">
+        <nav class="rail" id="leftRail" aria-label="Sidebar navigation">
+            <button class="rail-btn" data-panel="media" data-iconset="nav-media"><span class="ri"></span>My media</button>
+            <button class="rail-btn" data-panel="record" data-iconset="nav-record"><span class="ri"></span>Record &amp; create</button>
+            <button class="rail-btn" data-panel="library" data-iconset="nav-library"><span class="ri"></span>Content library</button>
+            <button class="rail-btn" data-panel="templates" data-iconset="nav-templates"><span class="ri"></span>Templates</button>
+            <button class="rail-btn" data-panel="text" data-iconset="nav-text"><span class="ri"></span>Text</button>
+            <button class="rail-btn" data-panel="transitions" data-iconset="nav-transitions"><span class="ri"></span>Transitions</button>
+        </nav>
+
+        <aside class="card" id="leftPanel">
+            <div class="panel-head">
+                <div class="panel-title" id="leftTitle">My media</div>
+                <button class="icon-btn sm" id="btnCollapseLeft" data-icon="panel-collapse" data-tip="Collapse sidebar" data-keys="CTRL + ALT + 2" aria-label="Collapse sidebar"></button>
+            </div>
+            <div class="panel-body" id="leftBody"></div>
+        </aside>
+
+        <main class="card" id="mainCard">
+            <div id="toolbar">
+                <button class="icon-btn" id="btnUndo" data-icon="undo" data-tip="Undo" data-keys="CTRL + Z" aria-label="Undo"></button>
+                <button class="icon-btn" id="btnRedo" data-icon="redo" data-tip="Redo" data-keys="CTRL + Y" aria-label="Redo"></button>
+                <div id="toolbarCenter">
+                    <button class="tb-btn" id="btnSize" data-tip="Aspect ratio" data-keys="ALT + R"><span data-icon="size"></span><span>Size</span><span data-icon="chevron-down" data-icon-class="caret"></span></button>
+                    <button class="icon-btn sm" id="btnBackground" data-icon="background" data-tip="Background colour" aria-label="Background colour"></button>
+                    <button class="icon-btn sm" id="btnFitStage" data-icon="frame-fit" data-tip="Fit selected item to frame" aria-label="Fit to frame"></button>
+                </div>
+                <div class="spacer"></div>
+                <button class="btn secondary" id="btnShare" data-tip="Share" ><span data-icon="share-people"></span><span>Share</span><span data-icon="chevron-down" data-icon-class="sm"></span></button>
+                <button class="btn primary" id="btnExport" data-tip="Export video" data-keys="ALT + E"><span data-icon="export"></span><span>Export</span></button>
+            </div>
+
+            <div id="stageWrap">
+                <div id="stage" tabindex="0" aria-label="Stage">
+                    <canvas id="stageCanvas"></canvas>
+                    <div id="stageEmpty"></div>
+                    <div id="stageOverlay"></div>
+                </div>
+                <button class="icon-btn stage-corner" id="btnFullscreen" data-icon="fullscreen" data-tip="Full screen preview" aria-label="Full screen preview"></button>
+            </div>
+
+            <div id="tlResizer" title="Drag to resize the timeline"></div>
+            <section id="timelineWrap" aria-label="Timeline">
+                <div id="playbar">
+                    <div class="pb-left">
+                        <button class="icon-btn" id="btnMagic" data-icon="magic" data-tip="Smart tools" aria-label="Smart tools"></button>
+                        <button class="icon-btn" id="btnSplit" data-icon="scissors" data-tip="Split" data-keys="S" aria-label="Split"></button>
+                        <button class="icon-btn" id="btnDeleteSel" data-icon="trash" data-tip="Delete" data-keys="DEL" aria-label="Delete"></button>
+                    </div>
+                    <div class="pb-center">
+                        <button class="icon-btn" id="btnToStart" data-icon="skip-start" data-tip="Seek to start" data-keys="CTRL + ←" aria-label="Seek to start"></button>
+                        <button class="icon-btn" id="btnBack5" data-icon="back5" data-tip="Back 5 seconds" aria-label="Back 5 seconds"></button>
+                        <button class="icon-btn" id="btnFwd5" data-icon="fwd5" data-tip="Forward 5 seconds" aria-label="Forward 5 seconds"></button>
+                        <button id="btnPlay" data-tip="Play" data-keys="SPACE" aria-label="Play"></button>
+                        <div id="timeLabel">0:00.00 <span class="total">/ 0:00.00</span></div>
+                    </div>
+                    <div class="pb-right">
+                        <button class="icon-btn" id="btnSnap" data-icon="magnet" data-tip="Snapping" aria-label="Snapping"></button>
+                    </div>
+                </div>
+                <div id="tlBody">
+                    <div id="tlScroll" tabindex="0" aria-label="Timeline tracks">
+                        <div id="tlContent">
+                            <div id="ruler"><canvas id="rulerCanvas"></canvas><div id="selBand"><span></span></div><div id="rulerHover"></div></div>
+                            <div id="tracks"></div>
+                            <div id="playhead"><div class="knob"></div></div>
+                            <div id="snapLine"></div>
+                            <div id="marquee"></div>
+                        </div>
+                    </div>
+                    <div id="tlZoom">
+                        <button class="icon-btn" id="btnZoomOut" data-icon="zoom-out" data-tip="Zoom out" data-keys="CTRL + -" aria-label="Zoom out"></button>
+                        <button class="icon-btn" id="btnZoomIn" data-icon="zoom-in" data-tip="Zoom in" data-keys="CTRL + =" aria-label="Zoom in"></button>
+                        <button class="icon-btn" id="btnZoomFit" data-icon="zoom-fit" data-tip="Zoom to fit" data-keys="CTRL + 0" aria-label="Zoom to fit"></button>
+                        <button class="icon-btn" id="btnTimelineToggle" data-icon="timeline-toggle" data-tip="Collapse timeline" data-keys="CTRL + ALT + 3" aria-label="Collapse timeline"></button>
+                    </div>
+                    <div id="tlDrop">Drop to add to your timeline</div>
+                </div>
+            </section>
+        </main>
+
+        <aside class="card collapsed" id="rightPanel">
+            <div class="panel-head">
+                <div class="panel-title" id="rightTitle">Captions</div>
+                <button class="icon-btn sm" id="btnCollapseRight" data-icon="panel-collapse-right" data-tip="Collapse property panel" aria-label="Collapse property panel"></button>
+            </div>
+            <div class="panel-body" id="rightBody"></div>
+        </aside>
+        <nav class="rail" id="rightRail" aria-label="Property panel"></nav>
+    </div>
+</div>
+<div id="toasts"></div>
+<input type="file" id="fileInput" multiple accept="video/*,audio/*,image/*" class="hidden">
+
+<script src="js/core.js"></script>
+<script src="js/data.js"></script>
+<script src="js/project.js"></script>
+<script src="js/assets.js"></script>
+<script src="js/gen.js"></script>
+<script src="js/gl.js"></script>
+<script src="js/render.js"></script>
+<script src="js/playback.js"></script>
+<script src="js/stage.js"></script>
+<script src="js/timeline.js"></script>
+<script src="js/panels.js"></script>
+<script src="js/props.js"></script>
+<script src="js/record.js"></script>
+<script src="js/captions.js"></script>
+<script src="js/exporter.js"></script>
+<script src="js/shortcuts.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
