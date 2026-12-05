@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Network folder with a storage bucket: the S3 file server -->
+<svg version="1.1" xmlns="http://www.w3.org/2000/svg" width="128px" height="128px" viewBox="0 0 128 128">
+	<polygon fill="#DBAC50" points="110.998,23.424 110.998,84.064 17.001,84.064 17.001,13.652 48.449,13.469 55.315,23.669"/>
+	<polygon fill="#E5BD64" points="110.998,84.064 17.001,84.064 17.087,31.401 110.57,31.401"/>
+	<rect x="17.001" y="103.51" fill="#443F5D" width="93.997" height="4.691"/>
+	<rect x="60.985" y="84.064" fill="#443F5D" width="6.029" height="19.445"/>
+	<path fill="#55516E" d="M72.935,110.512c0,2.221-1.8,4.02-4.021,4.02h-9.827c-2.221,0-4.021-1.799-4.021-4.02v-9.828
+		c0-2.221,1.8-4.021,4.021-4.021h9.827c2.221,0,4.021,1.801,4.021,4.021V110.512z"/>
+	<!-- Bucket -->
+	<path fill="#2F8F8B" d="M12,58.5h44l-5.2,36.2c-0.4,2.6-8,4.8-16.8,4.8s-16.4-2.2-16.8-4.8L12,58.5z"/>
+	<ellipse fill="#3FB3AE" cx="34" cy="58.5" rx="22" ry="6.5"/>
+	<ellipse fill="#246F6C" cx="34" cy="58.5" rx="17" ry="4"/>
+	<path fill="none" stroke="#E8F6F5" stroke-width="2.6" stroke-linecap="round" d="M15.6,72.4c3.6,2.6,10.4,4.2,18.4,4.2s14.8-1.6,18.4-4.2"/>
+	<path fill="none" stroke="#E8F6F5" stroke-width="2.6" stroke-linecap="round" d="M17.6,85.2c3.4,2.2,9.4,3.6,16.4,3.6s13-1.4,16.4-3.6"/>
+</svg>

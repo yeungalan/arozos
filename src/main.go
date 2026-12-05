@@ -44,6 +44,7 @@ func executeShutdownSequence() {
 
 	//Shutdown the SMB server before the drives it serves
 	SMBServerShutdown()
+	S3ServerShutdown()  //See s3server.go
 	SyncthingShutdown() //Syncthing writes into the drives too
 
 	//Shutdown authAgent

@@ -1,0 +1,282 @@
+<!--
+    Connection help of the S3 server, and where a user makes and deletes the
+    access keys S3 clients sign in with. Loaded into services.html for every
+    user. Strings: SystemAO/locale/system_settings/s3server.json
+-->
+<style>
+    #s3-user .s3-table td.s3-mono, #s3-user code { font-family: var(--ss-mono); font-size: 11.5px; overflow-wrap: anywhere; }
+    #s3-user .s3-new { margin: 12px 0; padding: 10px 12px; border-radius: var(--ss-radius-sm); background: var(--ss-success-soft); }
+    #s3-user .s3-new .fsp-key { margin: 4px 0; }
+    #s3-user .s3-new .s3-label { min-width: 110px; font-size: 12px; font-weight: 600; color: var(--ss-text); }
+    #s3-user pre.s3-snippet { margin: 6px 0 0; padding: 8px 10px; max-width: 100%; overflow-x: auto; font-family: var(--ss-mono); font-size: 11.5px; line-height: 1.5; color: var(--ss-text); background: var(--ss-surface-2); border-radius: var(--ss-radius-sm); white-space: pre; }
+    #s3-user .s3-tabs { display: flex; gap: 6px; margin-top: 8px; }
+    #s3-user .s3-tabs .ss-btn.active { background: var(--ss-accent); color: #fff; }
+    #s3-user #s3-form > .fsp-section { margin-bottom: 8px; }
+</style>
+
+<div id="s3-user" class="fsp">
+    <div class="fsp-state" id="s3-state"><i class="spinner loading icon"></i></div>
+    <div class="fsp-hint" id="s3-readonly-note" locale="s3/readonly_note" hidden>This server is read only: you can list and download, but not upload or change files.</div>
+
+    <div class="fsp-section" locale="s3/settings_title">Client settings</div>
+    <div class="fsp-hint" locale="s3/settings_desc">Enter these in your S3 client. Each drive you can reach is a bucket, named after the drive, and keys are the paths of files inside it.</div>
+    <table class="fsp-table s3-table">
+        <tbody>
+            <tr><td locale="s3/endpoint">Endpoint</td><td class="s3-mono" id="s3-endpoint"></td><td class="fsp-action"><button type="button" class="ss-btn fs-copy" id="s3-endpoint-copy" locale="s3/copy">Copy</button></td></tr>
+            <tr><td locale="s3/region">Region</td><td class="s3-mono" id="s3-region"></td><td></td></tr>
+            <tr><td locale="s3/addressing">Addressing</td><td id="s3-addressing" locale="s3/path_style">Path style (turn on "force path style" or "path-style access")</td><td></td></tr>
+            <tr><td locale="s3/buckets">Buckets</td><td class="s3-mono" id="s3-buckets"></td><td></td></tr>
+        </tbody>
+    </table>
+    <div class="fsp-hint" id="s3-trash-note" locale="s3/trash_note" hidden>Files you delete over S3 go to the trash bin of their drive, where the File Manager can restore them.</div>
+
+    <div class="fsp-section" locale="s3/keys_title">Your access keys</div>
+    <div class="fsp-hint" locale="s3/keys_desc">S3 clients sign in with an access key and its secret, not with your password. Make one key per device or program, so you can take one away without the others.</div>
+    <div class="fsp-empty" id="s3-no-keys" locale="s3/no_keys" hidden>You have no access keys yet.</div>
+    <table class="fsp-table" id="s3-keys" hidden>
+        <thead><tr>
+            <th locale="s3/col_key">Access key</th>
+            <th locale="s3/col_label">Label</th>
+            <th locale="s3/col_access">Access</th>
+            <th locale="s3/col_used">Last used</th>
+            <th></th>
+        </tr></thead>
+        <tbody></tbody>
+    </table>
+
+    <div class="s3-new" id="s3-new" hidden>
+        <div class="fsp-section" style="margin-top:0" locale="s3/new_title">Your new access key</div>
+        <div class="fsp-hint" locale="s3/new_desc">Save the secret now: it is not shown again. If you lose it, delete the key and make another.</div>
+        <div class="fsp-key"><span class="s3-label" locale="s3/col_key">Access key</span><code id="s3-new-key"></code><button type="button" class="ss-btn fs-copy" id="s3-new-key-copy" locale="s3/copy">Copy</button></div>
+        <div class="fsp-key"><span class="s3-label" locale="s3/secret">Secret key</span><code id="s3-new-secret"></code><button type="button" class="ss-btn fs-copy" id="s3-new-secret-copy" locale="s3/copy">Copy</button></div>
+    </div>
+
+    <form class="ui form" id="s3-form" autocomplete="off">
+        <div class="fsp-section" locale="s3/create_title">Make an access key</div>
+        <div class="field">
+            <label locale="s3/label">Label</label>
+            <input type="text" id="s3-label" maxlength="64" placeholder="Laptop backup">
+        </div>
+        <div class="field">
+            <div class="ui checkbox">
+                <input type="checkbox" id="s3-key-readonly">
+                <label locale="s3/key_readonly">Read only: this key can list and download, but not change anything</label>
+            </div>
+        </div>
+        <div class="field">
+            <label locale="s3/login_password">Your ArozOS login password</label>
+            <input type="password" id="s3-password" autocomplete="current-password">
+        </div>
+        <div class="fsp-buttons">
+            <button type="submit" class="ui black button" id="s3-create"><i class="key icon"></i> <span locale="s3/create">Make access key</span></button>
+        </div>
+        <div class="fsp-result" id="s3-result" role="status"></div>
+    </form>
+
+    <div class="fsp-section" locale="s3/examples_title">Examples</div>
+    <div class="s3-tabs">
+        <button type="button" class="ss-btn active" data-snippet="rclone">rclone</button>
+        <button type="button" class="ss-btn" data-snippet="aws">AWS CLI</button>
+        <button type="button" class="ss-btn" data-snippet="mc">MinIO Client</button>
+    </div>
+    <pre class="s3-snippet" id="s3-snippet"></pre>
+    <div class="fsp-hint" locale="s3/examples_hint">Cyberduck, WinSCP, S3 Browser and most backup programs work too: pick a generic S3 compatible service and enter the settings above.</div>
+</div>
+
+<script>
+(function () {
+    var L = (typeof NewAppLocale === 'function') ? NewAppLocale() : null;
+    function t(key, fallback) {
+        try { return (L && L.getString('s3/' + key, fallback)) || fallback; } catch (e) { return fallback; }
+    }
+    function fill(text, values) {
+        return text.replace(/\{(\w+)\}/g, function (all, name) { return values[name]; });
+    }
+    function when(seconds) {
+        return seconds ? new Date(seconds * 1000).toLocaleString() : t('never', 'Never');
+    }
+    function state(icon, text) {
+        $('#s3-state').empty().append($('<i></i>').addClass(icon + ' icon')).append($('<span></span>').text(text));
+    }
+    function result(text, good) {
+        $('#s3-result').text(text).toggleClass('good', !!good).toggleClass('bad', !good);
+    }
+    function confirmThen(options, action) {
+        if (typeof ssConfirm === 'function') {
+            ssConfirm(options, action);
+        } else if (window.confirm(options.text)) {
+            action();
+        }
+    }
+
+    var status = null;
+    var snippet = 'rclone';
+    var shownKey = null; //The key just made, whose secret goes into the examples
+
+    function endpoint() {
+        if (!status) return '';
+        return (status.TLS ? 'https://' : 'http://') + window.location.hostname + ':' + status.Port;
+    }
+
+    function renderSnippet() {
+        if (!status) return;
+        var key = shownKey ? shownKey.AccessKey : (status.Keys.length ? status.Keys[0].AccessKey : 'YOUR_ACCESS_KEY');
+        var secret = shownKey ? shownKey.Secret : 'YOUR_SECRET_KEY';
+        var bucket = status.Buckets.length ? status.Buckets[0].Name : 'user';
+        var lines;
+        if (snippet === 'aws') {
+            lines = [
+                'aws configure set aws_access_key_id ' + key + ' --profile arozos',
+                'aws configure set aws_secret_access_key ' + secret + ' --profile arozos',
+                'aws configure set region ' + status.Region + ' --profile arozos',
+                'aws configure set s3.addressing_style path --profile arozos',
+                '',
+                'aws --profile arozos --endpoint-url ' + endpoint() + ' s3 ls s3://' + bucket + '/',
+                'aws --profile arozos --endpoint-url ' + endpoint() + ' s3 sync ./photos s3://' + bucket + '/Photos/'
+            ];
+        } else if (snippet === 'mc') {
+            lines = [
+                'mc alias set arozos ' + endpoint() + ' ' + key + ' ' + secret + ' --path on',
+                '',
+                'mc ls arozos/' + bucket + '/',
+                'mc mirror ./photos arozos/' + bucket + '/Photos'
+            ];
+        } else {
+            lines = [
+                '# ~/.config/rclone/rclone.conf',
+                '[arozos]',
+                'type = s3',
+                'provider = Other',
+                'access_key_id = ' + key,
+                'secret_access_key = ' + secret,
+                'endpoint = ' + endpoint(),
+                'region = ' + status.Region,
+                'force_path_style = true',
+                '',
+                '# rclone ls arozos:' + bucket + '/',
+                '# rclone sync ./photos arozos:' + bucket + '/Photos'
+            ];
+        }
+        $('#s3-snippet').text(lines.join('\n'));
+    }
+
+    function renderKeys() {
+        var $body = $('#s3-keys tbody').empty();
+        status.Keys.forEach(function (k) {
+            var $row = $('<tr></tr>');
+            $row.append($('<td class="s3-mono"></td>').text(k.AccessKey));
+            $row.append($('<td></td>').text(k.Label || ''));
+            $row.append($('<td></td>').text(k.ReadOnly ? t('access_read', 'Read only') : t('access_write', 'Read and write')));
+            $row.append($('<td></td>').text(when(k.LastUsed)));
+            var $delete = $('<button type="button" class="ss-btn"></button>').text(t('delete', 'Delete'));
+            $delete.on('click', function () { removeKey(k.AccessKey); });
+            $row.append($('<td class="fsp-action"></td>').append($delete));
+            $body.append($row);
+        });
+        $('#s3-keys').prop('hidden', status.Keys.length === 0);
+        $('#s3-no-keys').prop('hidden', status.Keys.length !== 0);
+        var full = status.Keys.length >= status.MaxKeys;
+        $('#s3-create').toggleClass('disabled', full);
+        if (full) result(fill(t('limit', 'You have {count} access keys, the most there can be. Delete one to make another.'), { count: status.MaxKeys }), false);
+    }
+
+    function refresh() {
+        $.get('../../system/storage/s3/status', function (data) {
+            if (!data || data.error !== undefined) {
+                state('red exclamation circle', data && data.error ? data.error : t('load_failed', 'The status could not be loaded.'));
+                return;
+            }
+            status = data;
+            if (data.Running) {
+                state('green check circle', t('state_on', 'The S3 server is running. Make an access key below and enter it in your client.'));
+            } else {
+                state('grey power off', t('state_off', 'The S3 server is not running. An administrator can turn it on in the server list.'));
+            }
+            $('#s3-readonly-note').prop('hidden', !data.ReadOnly);
+            $('#s3-trash-note').prop('hidden', !data.UseTrash);
+            $('#s3-endpoint').text(endpoint());
+            $('#s3-endpoint-copy').attr('data-clipboard-text', endpoint());
+            $('#s3-region').text(data.Region);
+            $('#s3-buckets').text(data.Buckets.map(function (b) { return b.Name; }).join(', '));
+            renderKeys();
+            renderSnippet();
+        }).fail(function () {
+            state('red exclamation circle', t('load_failed', 'The status could not be loaded.'));
+        });
+    }
+
+    function create(event) {
+        event.preventDefault();
+        var password = $('#s3-password').val();
+        if (!password) return result(t('need_password', 'Enter your ArozOS login password.'), false);
+        $('#s3-create').addClass('loading disabled');
+        $.ajax({
+            url: '../../system/storage/s3/keys/create',
+            method: 'POST',
+            data: { password: password, label: $('#s3-label').val(), readonly: $('#s3-key-readonly').is(':checked') ? 'true' : 'false' },
+            success: function (data) {
+                if (data && data.error !== undefined) return result(data.error, false);
+                shownKey = data;
+                $('#s3-new-key').text(data.AccessKey);
+                $('#s3-new-key-copy').attr('data-clipboard-text', data.AccessKey);
+                $('#s3-new-secret').text(data.Secret);
+                $('#s3-new-secret-copy').attr('data-clipboard-text', data.Secret);
+                $('#s3-new').prop('hidden', false);
+                $('#s3-password, #s3-label').val('');
+                $('#s3-key-readonly').prop('checked', false);
+                result(t('created', 'The access key is made.'), true);
+                refresh();
+            },
+            error: function (xhr) {
+                if (xhr.status === 401 || xhr.status === 403) return result(t('wrong_password', 'Your ArozOS login password is not correct.'), false);
+                result(t('failed', 'The request failed.'), false);
+            },
+            complete: function () { $('#s3-create').removeClass('loading disabled'); }
+        });
+    }
+
+    function removeKey(accessKey) {
+        confirmThen({
+            title: t('delete_title', 'Delete access key'),
+            text: fill(t('delete_confirm', 'Programs using {key} can no longer sign in. This cannot be undone.'), { key: accessKey }),
+            confirmLabel: t('delete', 'Delete'),
+            danger: true
+        }, function () {
+            $.post('../../system/storage/s3/keys/delete', { accesskey: accessKey }, function (data) {
+                if (data && data.error !== undefined) return result(data.error, false);
+                if (shownKey && shownKey.AccessKey === accessKey) {
+                    shownKey = null;
+                    $('#s3-new').prop('hidden', true);
+                }
+                result(t('deleted', 'The access key is deleted.'), true);
+                refresh();
+            });
+        });
+    }
+
+    function start() {
+        $('#s3-form').on('submit', create);
+        $('#s3-user .ui.checkbox').checkbox();
+        $('#s3-user .s3-tabs').on('click', '.ss-btn', function () {
+            snippet = $(this).attr('data-snippet');
+            $('#s3-user .s3-tabs .ss-btn').removeClass('active');
+            $(this).addClass('active');
+            renderSnippet();
+        });
+        //The switch in the server list belongs to the host page
+        $('#fs-list').off('.s3user').on('change.s3user', 'input', function () {
+            setTimeout(function () { if ($('#s3-user').length) refresh(); }, 700);
+        });
+        refresh();
+    }
+
+    if (L) {
+        L.init('../locale/system_settings/s3server.json', function () {
+            L.translate();
+            start();
+        }, start);
+    } else {
+        start();
+    }
+})();
+</script>

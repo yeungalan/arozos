@@ -1,0 +1,266 @@
+<!--
+    Settings of the S3 server. Loaded into services.html for admins.
+    Strings: SystemAO/locale/system_settings/s3server.json
+-->
+<style>
+    #s3a-admin .s3a-nowrap { white-space: nowrap; }
+    #s3a-admin code { font-family: var(--ss-mono); font-size: 11.5px; }
+</style>
+<div id="s3a-admin" class="fsp">
+    <div class="fsp-banner error" id="s3a-config-error" hidden><i class="exclamation circle icon"></i><span></span></div>
+    <div class="fsp-note" locale="s3/admin_note">Users make their own access keys under Connect. Each drive a user can reach is a bucket named after the drive id, and what they may do in it follows the drive access lists and their storage quota. Clients must use path style addressing.</div>
+
+    <form class="ui form" id="s3a-config" autocomplete="off">
+        <div class="fsp-row">
+            <div class="field">
+                <label locale="fileservers/part/port">Listening port</label>
+                <div class="ui input"><input id="s3a-port" type="number" min="1" max="65535" placeholder="8333"></div>
+            </div>
+            <div class="field">
+                <label locale="s3/region">Region</label>
+                <div class="ui input"><input id="s3a-region" type="text" maxlength="32" placeholder="us-east-1"></div>
+                <small class="fsp-hint" locale="s3/region_hint">Any region clients sign with is accepted. This one is reported as the bucket location.</small>
+            </div>
+        </div>
+        <div class="field">
+            <div class="ui toggle checkbox">
+                <input id="s3a-public" type="checkbox">
+                <label locale="fileservers/part/public">Allow connections from public addresses</label>
+                <small class="fsp-hint" locale="s3/public_hint">Off keeps S3 on private networks. Clients behind a reverse proxy on this host are judged by the address the proxy forwards.</small>
+            </div>
+        </div>
+        <div class="field">
+            <div class="ui toggle checkbox">
+                <input id="s3a-readonly" type="checkbox">
+                <label locale="fileservers/part/readonly">Read only</label>
+                <small class="fsp-hint" locale="fileservers/part/readonly_hint">Users can browse and download, but cannot upload, change or delete anything.</small>
+            </div>
+        </div>
+        <div class="field">
+            <div class="ui toggle checkbox">
+                <input id="s3a-trash" type="checkbox">
+                <label locale="s3/trash">Move deleted files to the trash bin</label>
+                <small class="fsp-hint" locale="s3/trash_hint">Sync tools delete a lot. With this on, what they delete can be restored in the File Manager, and counts against the trash bin quota.</small>
+            </div>
+        </div>
+        <div class="field">
+            <div class="ui toggle checkbox" id="s3a-tls-box">
+                <input id="s3a-tls" type="checkbox">
+                <label locale="s3/tls">Use HTTPS</label>
+                <small class="fsp-hint" locale="s3/tls_hint">Serves S3 with the TLS certificate of ArozOS. Signatures keep the secrets safe either way, but only HTTPS keeps the files private on the network.</small>
+                <small class="fsp-hint" id="s3a-tls-off" locale="s3/tls_unavailable" hidden>The TLS certificate of ArozOS could not be loaded. Start ArozOS with -cert and -key to offer HTTPS.</small>
+            </div>
+        </div>
+        <div class="field">
+            <div class="ui toggle checkbox" id="s3a-upnp-box">
+                <input id="s3a-upnp" type="checkbox">
+                <label locale="s3/upnp">Forward the S3 port with UPnP</label>
+                <small class="fsp-hint" locale="s3/upnp_hint">Asks your router to open this port to the internet. Turn on public addresses too.</small>
+                <small class="fsp-hint" id="s3a-upnp-off" locale="fileservers/part/upnp_unavailable" hidden>UPnP is not available on this host.</small>
+            </div>
+        </div>
+
+        <button class="ui black button" type="submit" id="s3a-apply" locale="fileservers/part/save">Save Changes</button>
+        <div class="fsp-result" id="s3a-config-result" role="status"></div>
+    </form>
+
+    <div class="ui divider"></div>
+    <div class="fsp-head">
+        <h4 locale="s3/recent_clients">Clients in the last hour</h4>
+        <button type="button" class="ss-btn" id="s3a-refresh" locale="fileservers/part/refresh">Refresh</button>
+    </div>
+    <div class="fsp-empty" id="s3a-no-clients" locale="s3/no_clients" hidden>No client used the server in the last hour.</div>
+    <table class="fsp-table" id="s3a-clients" hidden>
+        <thead><tr>
+            <th locale="fileservers/part/col_user">User</th>
+            <th locale="s3/col_key">Access key</th>
+            <th locale="fileservers/part/col_address">Address</th>
+            <th locale="s3/col_client">Client</th>
+            <th locale="s3/col_seen">Last request</th>
+            <th locale="s3/col_requests">Requests</th>
+        </tr></thead>
+        <tbody></tbody>
+    </table>
+
+    <div class="ui divider"></div>
+    <h4 locale="s3/all_keys">Access keys of all users</h4>
+    <div class="fsp-empty" id="s3a-no-keys" locale="s3/no_keys_admin" hidden>Nobody has made an access key yet.</div>
+    <table class="fsp-table" id="s3a-keys" hidden>
+        <thead><tr>
+            <th locale="fileservers/part/col_user">User</th>
+            <th locale="s3/col_key">Access key</th>
+            <th locale="s3/col_label">Label</th>
+            <th locale="s3/col_access">Access</th>
+            <th locale="s3/col_used">Last used</th>
+            <th></th>
+        </tr></thead>
+        <tbody></tbody>
+    </table>
+    <div class="fsp-result" id="s3a-keys-result" role="status"></div>
+</div>
+
+<script>
+(function () {
+    var L = (typeof NewAppLocale === 'function') ? NewAppLocale() : null;
+    var F = (typeof fsT === 'function') ? fsT : function (key, fallback) { return fallback; };
+    function t(key, fallback) {
+        try { return (L && L.getString('s3/' + key, fallback)) || fallback; } catch (e) { return fallback; }
+    }
+    function fill(text, values) {
+        return text.replace(/\{(\w+)\}/g, function (all, name) { return values[name]; });
+    }
+    function when(seconds) {
+        return seconds ? new Date(seconds * 1000).toLocaleString() : t('never', 'Never');
+    }
+    function message($target, text, good) {
+        $target.text(text).toggleClass('good', !!good).toggleClass('bad', !good);
+    }
+    function mono(text) {
+        return $('<td class="s3a-nowrap"></td>').append($('<code></code>').text(text));
+    }
+    //The program and version, such as aws-cli/2.15.0, with the whole
+    //User-Agent as its tooltip
+    function clientName(agent) {
+        agent = agent || '';
+        return $('<td></td>').text(agent.split(' ')[0]).attr('title', agent);
+    }
+
+    function loadConfig() {
+        $.get('../../system/storage/s3/config', function (config) {
+            if (!config || config.error !== undefined) return;
+            $('#s3a-port').val(config.Port);
+            $('#s3a-region').val(config.Region);
+            $('#s3a-public').prop('checked', config.AllowPublic);
+            $('#s3a-readonly').prop('checked', config.ReadOnly);
+            $('#s3a-trash').prop('checked', config.UseTrash);
+            $('#s3a-tls').prop('checked', config.TLS && config.TLSAvailable);
+            $('#s3a-tls-box').toggleClass('disabled', !config.TLSAvailable);
+            $('#s3a-tls').prop('disabled', !config.TLSAvailable);
+            $('#s3a-tls-off').prop('hidden', config.TLSAvailable);
+            $('#s3a-upnp').prop('checked', config.Upnp && config.UpnpAvailable);
+            $('#s3a-upnp-box').toggleClass('disabled', !config.UpnpAvailable);
+            $('#s3a-upnp').prop('disabled', !config.UpnpAvailable);
+            $('#s3a-upnp-off').prop('hidden', config.UpnpAvailable);
+            $('#s3a-config-error').prop('hidden', !config.LastError).find('span').text(config.LastError || '');
+        });
+    }
+
+    function loadClients() {
+        $.get('../../system/storage/s3/clients', function (clients) {
+            if (!$.isArray(clients)) return;
+            var $body = $('#s3a-clients tbody').empty();
+            clients.forEach(function (c) {
+                var $row = $('<tr></tr>');
+                $row.append($('<td class="s3a-nowrap"></td>').text(c.Username));
+                $row.append(mono(c.AccessKey));
+                $row.append($('<td class="s3a-nowrap"></td>').text(c.Address));
+                $row.append(clientName(c.Client));
+                $row.append($('<td></td>').text(when(c.LastSeen)));
+                $row.append($('<td></td>').text(c.Requests));
+                $body.append($row);
+            });
+            $('#s3a-clients').prop('hidden', clients.length === 0);
+            $('#s3a-no-clients').prop('hidden', clients.length !== 0);
+        });
+    }
+
+    function loadKeys() {
+        $.get('../../system/storage/s3/users', function (keys) {
+            if (!$.isArray(keys)) return;
+            var $body = $('#s3a-keys tbody').empty();
+            keys.forEach(function (k) {
+                var $row = $('<tr></tr>');
+                $row.append($('<td></td>').text(k.Username));
+                $row.append(mono(k.AccessKey));
+                $row.append($('<td></td>').text(k.Label || ''));
+                $row.append($('<td></td>').text(k.ReadOnly ? t('access_read', 'Read only') : t('access_write', 'Read and write')));
+                $row.append($('<td></td>').text(when(k.LastUsed)));
+                var $revoke = $('<button type="button" class="ss-btn"></button>').text(t('revoke', 'Revoke'));
+                $revoke.on('click', function () { revoke(k); });
+                $row.append($('<td class="fsp-action"></td>').append($revoke));
+                $body.append($row);
+            });
+            $('#s3a-keys').prop('hidden', keys.length === 0);
+            $('#s3a-no-keys').prop('hidden', keys.length !== 0);
+        });
+    }
+
+    function revoke(key) {
+        var options = {
+            title: t('revoke_title', 'Revoke access key'),
+            text: fill(t('revoke_confirm', 'Programs of {user} using {key} can no longer sign in.'), { user: key.Username, key: key.AccessKey }),
+            confirmLabel: t('revoke', 'Revoke'),
+            danger: true
+        };
+        var action = function () {
+            $.post('../../system/storage/s3/revoke', { accesskey: key.AccessKey }, function (data) {
+                if (data && data.error !== undefined) return message($('#s3a-keys-result'), data.error, false);
+                message($('#s3a-keys-result'), t('revoked', 'The access key is revoked.'), true);
+                loadKeys();
+            });
+        };
+        if (typeof ssConfirm === 'function') {
+            ssConfirm(options, action);
+        } else if (window.confirm(options.text)) {
+            action();
+        }
+    }
+
+    function save(event) {
+        event.preventDefault();
+        var $result = $('#s3a-config-result');
+        $('#s3a-apply').addClass('loading disabled');
+        $.ajax({
+            url: '../../system/storage/s3/config',
+            method: 'POST',
+            data: {
+                port: $('#s3a-port').val(),
+                region: $('#s3a-region').val(),
+                public: $('#s3a-public').is(':checked') ? 'true' : 'false',
+                readonly: $('#s3a-readonly').is(':checked') ? 'true' : 'false',
+                trash: $('#s3a-trash').is(':checked') ? 'true' : 'false',
+                tls: $('#s3a-tls').is(':checked') ? 'true' : 'false',
+                upnp: $('#s3a-upnp').is(':checked') ? 'true' : 'false'
+            },
+            success: function (data) {
+                if (data && data.error !== undefined) {
+                    message($result, data.error, false);
+                } else if (data && data.Restarted) {
+                    message($result, t('applied', 'Settings saved, and the server restarted with them. Clients retry by themselves.'), true);
+                } else {
+                    message($result, F('part/saved', 'Settings saved.'), true);
+                }
+                loadConfig();
+            },
+            error: function () { message($result, F('part/failed', 'The request failed.'), false); },
+            complete: function () { $('#s3a-apply').removeClass('loading disabled'); }
+        });
+    }
+
+    function start() {
+        $('#s3a-config').on('submit', save);
+        $('#s3a-refresh').on('click', function () { loadClients(); loadKeys(); });
+        $('#s3a-admin .ui.checkbox').checkbox();
+        //The server switch belongs to the host page: a failed start shows here
+        $('#fs-list').off('.s3admin').on('change.s3admin', 'input', function () {
+            setTimeout(function () {
+                if (!$('#s3a-admin').length) return;
+                loadConfig();
+                loadClients();
+            }, 700);
+        });
+        loadConfig();
+        loadClients();
+        loadKeys();
+    }
+
+    if (L) {
+        L.init('../locale/system_settings/s3server.json', function () {
+            L.translate();
+            start();
+        }, start);
+    } else {
+        start();
+    }
+})();
+</script>
