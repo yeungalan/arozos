@@ -52,7 +52,8 @@
         RS.bus.on("project:loaded", function () { autoFit = true; TL.zoomFit(true); });
         RS.bus.on("project:restored", TL.render);
         RS.bus.on("media:changed", RS.debounce(TL.render, 50));
-        RS.bus.on("selection", function () { markSelection(); drawSelBand(); });
+        //After the property panel has dropped the transition target of the old selection
+        RS.bus.on("selection", function () { markSelection(); drawSelBand(); setTimeout(markTarget, 0); });
         RS.bus.on("time", function (t) { placePlayhead(t); if (RS.play.playing) { follow(t); } });
         RS.bus.on("thumbs", RS.debounce(drawClipCanvases, 40));
         RS.$("#btnZoomIn").addEventListener("click", function () { TL.zoom(1.5); });
@@ -240,18 +241,22 @@
             if (tx) {
                 row.appendChild(RS.el("div", { class: "trans-zone", style: { left: xOf(pair.t - tx.duration / 2) + "px", width: tx.duration * TL.pps + "px" } }));
             }
-            var h = RS.el("button", { class: "trans-handle" + (tx ? " has" : ""), style: { left: xOf(pair.t) + "px" }, html: RS.icon("transition"),
-                "data-tip": tx ? RS.transition(tx.type).name + " transition" : "Add transition", dataset: { a: pair.a.id, b: pair.b.id } });
+            //A cut without a transition shows a + only on hover (or while picking one), so it does not look like it has one
+            var tip = tx ? RS.transition(tx.type).name + " transition" : "Add a transition between these clips";
+            var h = RS.el("button", { class: "trans-handle" + (tx ? " has" : ""), style: { left: xOf(pair.t) + "px" }, html: RS.icon(tx ? "transition" : "plus"),
+                "data-tip": tip, "aria-label": tip, dataset: { a: pair.a.id, b: pair.b.id } });
             h.addEventListener("mousedown", function (e) { e.stopPropagation(); });
             h.addEventListener("click", function (e) {
                 e.stopPropagation();
+                //Only this cut becomes the target: the transition picked next goes here
                 TL.transitionTarget = { a: pair.a.id, b: pair.b.id };
-                if (!tx) { RS.P.setTransition(pair.a, pair.b, "cross-fade"); }
                 RS.panels.open("transitions");
                 RS.props.showTransition(pair.a.id, pair.b.id);
+                markTarget();
             });
             row.appendChild(h);
         });
+        markTarget();
         var addAudio = RS.el("div", { class: "track-add", dataset: { add: "audio" }, html: RS.icon("music") + "<span>+ Add audio</span>" });
         var wave = RS.el("canvas");
         addAudio.insertBefore(wave, addAudio.firstChild);
@@ -338,6 +343,13 @@
     function markSelection() {
         RS.$$(".clip", tracksEl).forEach(function (c) { c.classList.toggle("selected", RS.P.isSelected(c.dataset.id)); });
     }
+    /* Highlight the cut that the next transition picked in the Transitions panel goes to */
+    function markTarget() {
+        if (!tracksEl) { return; }
+        var tt = TL.transitionTarget;
+        RS.$$(".trans-handle", tracksEl).forEach(function (h) { h.classList.toggle("target", !!tt && h.dataset.a === tt.a && h.dataset.b === tt.b); });
+    }
+    TL.markTarget = markTarget;
 
     /* Filmstrips and waveforms, drawn only for the visible part of each clip */
     function drawClipCanvases() {
@@ -673,6 +685,8 @@
     TL.payload = null;
     TL.dragPayload = function (ev, payload) {
         TL.payload = payload;
+        //Show every cut a dragged transition can drop on
+        document.body.classList.toggle("tr-dragging", payload.kind === "transition");
         ev.dataTransfer.effectAllowed = "copy";
         try { ev.dataTransfer.setData("application/x-reel", JSON.stringify(payload)); } catch (e) { /* ignore */ }
         ev.dataTransfer.setData("text/plain", payload.label || payload.kind);
@@ -732,9 +746,15 @@
                 return;
             }
             TL.payload = null;
+            document.body.classList.toggle("tr-dragging", false);
             if (p.kind === "transition") {
                 var near = nearestPair(ev);
-                if (near) { RS.P.setTransition(near.a, near.b, p.id); RS.toast(RS.transition(p.id).name + " added"); }
+                if (near) {
+                    RS.P.setTransition(near.a, near.b, p.id);
+                    TL.transitionTarget = { a: near.a.id, b: near.b.id };
+                    RS.toast(RS.transition(p.id).name + " added");
+                    RS.props.showTransition(near.a.id, near.b.id);
+                }
                 else { RS.toast("Drop transitions between two clips that touch"); }
                 return;
             }
@@ -753,7 +773,7 @@
             });
             RS.bus.emit("selection");
         });
-        document.addEventListener("dragend", function () { TL.payload = null; depth = 0; dropHint.classList.remove("show"); clearDropMarks(); snapLine.style.display = "none"; });
+        document.addEventListener("dragend", function () { TL.payload = null; document.body.classList.toggle("tr-dragging", false); depth = 0; dropHint.classList.remove("show"); clearDropMarks(); snapLine.style.display = "none"; });
     }
     function whenReady(m, fn) {
         if (!m.importing) { fn(); return; }

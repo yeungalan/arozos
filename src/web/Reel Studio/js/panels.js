@@ -40,6 +40,7 @@
         var lp = RS.$("#leftPanel");
         var c = v === undefined ? !lp.classList.contains("collapsed") : v;
         lp.classList.toggle("collapsed", c);
+        document.body.classList.toggle("tr-picking", !c && PN.current === "transitions");
         RS.$$("#leftRail .rail-btn").forEach(function (b) { b.classList.toggle("active", !c && b.dataset.panel === PN.current); updateRailIcon(b); });
         setTimeout(function () { RS.stage.layout(); }, 10);
         return c;
@@ -54,6 +55,8 @@
         opts = opts || {};
         PN.current = name;
         PN.view = opts.view || null;
+        //The timeline shows a + on every cut while transitions are being picked
+        document.body.classList.toggle("tr-picking", name === "transitions");
         PN.opts = opts;
         var lp = RS.$("#leftPanel");
         var wasCollapsed = lp.classList.contains("collapsed");
@@ -824,7 +827,7 @@
         var holder = RS.el("div");
         body.appendChild(holder);
         var help = RS.el("div", { class: "section-title" }, [RS.el("span", { text: "Add transitions" })]);
-        var hb = RS.el("button", { class: "see-all", html: RS.icon("help"), "data-tip": "Drag a transition between two clips on the timeline, or select a clip and click a transition" });
+        var hb = RS.el("button", { class: "see-all", html: RS.icon("help"), "data-tip": "Click + between two clips on the timeline, then pick a transition. You can also drag a transition onto the cut between two clips." });
         help.appendChild(hb);
         function fill() {
             stopHover();
@@ -855,14 +858,14 @@
         var target = null;
         var tt = RS.tl.transitionTarget;
         if (tt) { target = pairs.filter(function (p) { return p.a.id === tt.a && p.b.id === tt.b; })[0]; }
+        //Else the cut of the selected clip nearest the playhead, else the cut nearest the playhead: one cut only
+        var t = RS.play.time;
+        var nearest = function (list) { return list.slice().sort(function (x, y) { return Math.abs(x.t - t) - Math.abs(y.t - t); })[0]; };
         if (!target) {
             var sel = RS.P.sel;
-            target = pairs.filter(function (p) { return sel.indexOf(p.a.id) >= 0 || sel.indexOf(p.b.id) >= 0; })[0];
+            target = nearest(pairs.filter(function (p) { return sel.indexOf(p.a.id) >= 0 || sel.indexOf(p.b.id) >= 0; }));
         }
-        if (!target) {
-            var t = RS.play.time;
-            target = pairs.slice().sort(function (x, y) { return Math.abs(x.t - t) - Math.abs(y.t - t); })[0];
-        }
+        if (!target) { target = nearest(pairs); }
         RS.P.setTransition(target.a, target.b, typeId);
         RS.tl.transitionTarget = { a: target.a.id, b: target.b.id };
         RS.toast(RS.transition(typeId).name + " added");
