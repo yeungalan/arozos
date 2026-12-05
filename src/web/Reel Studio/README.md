@@ -21,7 +21,7 @@ drive, so a project reopens with its media in any browser.
 | `js/gen.js` | Generated visuals: animated backgrounds and stickers |
 | `js/gl.js`, `js/render.js` | WebGL2 compositor (Canvas 2D fallback) and the frame renderer shared by preview and export |
 | `js/playback.js` | Playback with the audio clock as master; item scheduling reused by offline mixing |
-| `js/stage.js` | Preview stage: move, resize, rotate, crop, inline text editing, guides |
+| `js/stage.js` | Preview stage: move, resize, rotate, crop, rounded or round corners, inline text editing, guides |
 | `js/timeline.js` | Timeline: ruler, tracks, drag / trim / split, snapping, zoom, transitions between clips |
 | `js/panels.js` | Left panels: media, record & create, content library, templates, text, transitions |
 | `js/props.js` | Right property panel: captions, audio, fade, filters, effects, adjust colours, speed, text, shape, animate, speech, transition |

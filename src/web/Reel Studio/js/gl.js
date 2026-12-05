@@ -55,6 +55,7 @@
         "uniform vec4 uOverlay, uCropIn;",
         "uniform int uFx, uMask;",
         "uniform float uFxSpeed, uFxInt, uFxRev, uKeyThr, uRemoveWhite, uBlur, uMaskP;",
+        "uniform vec2 uSize; uniform float uRadius;",
         "out vec4 outColor;",
         COMMON,
         "vec4 tex(vec2 uv){ return texture(uTex, uv); }",
@@ -147,6 +148,12 @@
         "  else if (uMask == 3) { vec2 tl = floor(vLocal * vec2(7.0, 5.0)); a *= step(hash(tl + uSeed), uMaskP); }",
         "  else if (uMask == 4) a *= step(1.0 - vLocal.y, uMaskP);",
         "  else if (uMask == 5) { col = mix(col, vec3(1.0), (1.0 - step(1.0 - vLocal.y, uMaskP)) * 0.0); a *= mix(0.35, 1.0, step(1.0 - vLocal.y, uMaskP)); }",
+        //Rounded corners: signed distance to a rounded rectangle, in output pixels, antialiased over one pixel
+        "  if (uRadius > 0.0) {",
+        "    float rr = uRadius * min(uSize.x, uSize.y); vec2 hp = uSize * 0.5;",
+        "    vec2 q = abs(vLocal * uSize - hp) - hp + rr;",
+        "    a *= clamp(0.5 - (length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rr), 0.0, 1.0);",
+        "  }",
         "  outColor = vec4(clamp(col, 0.0, 1.0) * a, a);",
         "}"
     ].join("\n");
@@ -415,6 +422,7 @@
         gl.uniform1f(u.uDur, L.dur || 1);
         gl.uniform1f(u.uSeed, L.seed || 0);
         gl.uniform1f(u.uOpacity, L.opacity === undefined ? 1 : L.opacity);
+        gl.uniform1f(u.uRadius, RS.clamp(L.radius || 0, 0, 0.5));
         var c = L.color || {};
         gl.uniform1f(u.uExposure, c.exposure || 0);
         gl.uniform1f(u.uContrast, c.contrast || 0);

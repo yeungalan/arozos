@@ -12,6 +12,8 @@
     var cssW = 0, cssH = 0, scale = 1;
     var editing = null;     //{item, textarea, snap}
     var cropping = null;    //item id in crop mode
+    //Corner radius as a share of the shorter side: 0.5 makes a square a circle
+    var CORNERS = [[0, "Square", "corner-square"], [0.12, "Rounded", "corner-round"], [0.5, "Round", "corner-circle"]];
     var drag = null;
 
     S.init = function () {
@@ -206,6 +208,14 @@
             } else {
                 bar.appendChild(fbBtn("crop", "Crop", function () { cropping = it.id; S.overlay(); }));
                 bar.appendChild(fbBtn("frame-fit", it.transform.fit === "fill" ? "Fit to frame" : "Fill frame", function () { S.toggleFit(it); }));
+                bar.appendChild(fbBtn("corners", "Corners", function (btn) {
+                    var cur = it.transform.radius || 0;
+                    RS.menu.at(btn, [{ header: "Corners" }].concat(CORNERS.map(function (c) {
+                        return { label: c[1], icon: c[2], checked: Math.abs(cur - c[0]) < 0.001, action: function () {
+                            RS.props.setItem(it, function (x) { if (c[0]) { x.transform.radius = c[0]; } else { delete x.transform.radius; } }, "Corners");
+                        } };
+                    })));
+                }));
                 bar.appendChild(fbBtn("flip-h", "Flip horizontally", function () { RS.props.setItem(it, function (x) { x.transform.flipH = !x.transform.flipH; }, "Flip"); }));
                 bar.appendChild(fbBtn("flip-v", "Flip vertically", function () { RS.props.setItem(it, function (x) { x.transform.flipV = !x.transform.flipV; }, "Flip"); }));
                 bar.appendChild(fbBtn("rotate", "Rotate 90 degrees", function () { RS.props.setItem(it, function (x) { x.transform.rot = ((x.transform.rot || 0) + 90) % 360; }, "Rotate"); }));

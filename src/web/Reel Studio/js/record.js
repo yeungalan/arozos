@@ -29,14 +29,18 @@
         var st = {
             kind: kind, camOn: kind !== "screen" && kind !== "audio", micOn: true, camId: localStorage.getItem("reelstudio.camId") || "", micId: localStorage.getItem("reelstudio.micId") || "",
             cam: null, mic: null, screen: null, mixed: null, recorders: [], chunks: [[], []], blobs: null, t0: 0, timer: 0, recording: false, script: localStorage.getItem("reelstudio.script") || "", showScript: false,
-            ac: null, analyser: null, raf: 0
+            ac: null, analyser: null, raf: 0, fit: null
         };
+        //Screen recordings start as soon as sharing begins: the browser usually switches to the shared tab or window
+        var autoStart = kind === "screen" || kind === "screencam";
         var wrap = RS.el("div", { class: "rec-dialog" });
         var view = RS.el("div", { class: "rec-view" });
         var bar = RS.el("div", { class: "rec-bar" });
         wrap.appendChild(view);
         wrap.appendChild(bar);
         var modal = RS.modal({ title: TITLES[kind], body: wrap, className: "wide", backdropClose: false, onClose: cleanup });
+        var ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(function () { if (st.fit) { st.fit(); } }) : null;
+        if (ro) { ro.observe(view); }
         modal.el.style.width = "min(1000px, calc(100vw - 60px))";
 
         if (!navigator.mediaDevices || (kind !== "audio" && kind !== "camera" && !navigator.mediaDevices.getDisplayMedia) || pickMime(kind) === null) {
@@ -52,9 +56,9 @@
             var what = kind === "audio" ? "microphone" : (kind === "screen" ? "microphone and screen" : "camera and microphone");
             var icon = kind === "audio" ? "mic" : (kind === "screen" ? "screen" : "camera");
             var box = RS.el("div", { class: "rec-allow", html: '<div class="circle" style="color:#14121c">' + RS.icon(icon, "xl") + "</div><h3>Enable your " + what + "</h3><p>To record, allow access when your browser asks.</p>" +
-                (kind === "screen" || kind === "screencam" ? "<p>You will choose a screen, window or tab to share next.</p>" : "") });
+                (autoStart ? "<p>You will choose a screen, window or tab to share next. Recording starts as soon as you choose; stop it here or with your browser's Stop sharing button.</p>" : "") });
             var b = RS.el("button", { class: "btn primary", text: "Allow", style: { marginTop: "14px" } });
-            b.addEventListener("click", function () { b.disabled = true; acquire().then(readyState, function (e) { b.disabled = false; failed(e); }); });
+            b.addEventListener("click", function () { b.disabled = true; begin().catch(function (e) { b.disabled = false; failed(e); }); });
             box.appendChild(b);
             view.appendChild(box);
             bar.appendChild(RS.el("div", { class: "rec-legal", html: RS.icon("info") + "<span>Recordings stay in this project and are saved to your Reel Studio/Recordings folder.</span>" }));
@@ -65,6 +69,12 @@
             RS.toast(msg, { kind: "error", time: 5000 });
         }
 
+        function begin() {
+            return acquire().then(function () {
+                readyState();
+                if (autoStart) { start(); }
+            });
+        }
         function acquire() {
             var md = navigator.mediaDevices;
             var micP = st.micOn ? md.getUserMedia({ audio: st.micId ? { deviceId: { exact: st.micId }, echoCancellation: true, noiseSuppression: true } : { echoCancellation: true, noiseSuppression: true } }).catch(function (e) {
@@ -102,6 +112,8 @@
             if (!sources.length) { return null; }
             if (sources.length === 1) { return sources[0].getAudioTracks()[0]; }
             if (!st.ac) { st.ac = new (window.AudioContext || window.webkitAudioContext)(); }
+            //A suspended context would record silence
+            if (st.ac.state === "suspended") { st.ac.resume(); }
             var dest = st.ac.createMediaStreamDestination();
             sources.forEach(function (s) { st.ac.createMediaStreamSource(s).connect(dest); });
             return dest.stream.getAudioTracks()[0];
@@ -143,6 +155,7 @@
         function readyState() {
             if (st.camId === "" && st.cam) { var s = st.cam.getVideoTracks()[0].getSettings(); st.camId = s.deviceId || ""; }
             view.innerHTML = "";
+            st.fit = null;
             if (kind === "audio") {
                 view.appendChild(RS.el("div", { style: { width: "80%", textAlign: "center" }, html: '<div class="circle" style="width:90px;height:90px;border-radius:50%;background:#3a3550;display:flex;align-items:center;justify-content:center;margin:0 auto 16px">' + RS.icon("mic", "xl") + '</div><canvas class="wave" style="width:100%;height:120px;display:block"></canvas>' }));
             } else {
@@ -150,19 +163,37 @@
                 main.muted = true;
                 main.srcObject = kind === "camera" ? st.cam : st.screen;
                 if (kind === "camera") { main.style.transform = "scaleX(-1)"; }
-                view.appendChild(main);
+                var frame = RS.el("div", { class: "rec-frame" }, [main]);
+                view.appendChild(frame);
+                fitFrame(frame, main);
                 if (kind === "screencam" && st.cam) {
+                    //Same place and size as the overlay the recording is saved with (see place)
                     var bub = RS.el("div", { class: "cam-bubble" });
                     var cv = RS.el("video", { autoplay: true, muted: true, playsinline: true, style: { transform: "scaleX(-1)" } });
                     cv.muted = true;
                     cv.srcObject = st.cam;
                     bub.appendChild(cv);
-                    view.appendChild(bub);
+                    frame.appendChild(bub);
                 }
             }
             var sc = RS.el("div", { class: "rec-script" + (st.showScript && st.script ? "" : " hidden"), text: st.script });
             view.appendChild(sc);
             buildBar();
+        }
+        /* Size the frame to the largest box of the video's aspect ratio that fits the view */
+        function fitFrame(frame, video) {
+            st.fit = function () {
+                var vw = video.videoWidth || 16, vh = video.videoHeight || 9;
+                var W = view.clientWidth, H = view.clientHeight;
+                if (!W || !H) { return; }
+                var k = Math.min(W / vw, H / vh);
+                frame.style.width = Math.floor(vw * k) + "px";
+                frame.style.height = Math.floor(vh * k) + "px";
+            };
+            //resize also fires when a shared window changes size
+            video.addEventListener("loadedmetadata", st.fit);
+            video.addEventListener("resize", st.fit);
+            st.fit();
         }
         function devBtn(icon, offIcon, on, label, toggle, devices) {
             var d = RS.el("div", { class: "dev" });
@@ -186,7 +217,7 @@
         }
         function restart() {
             stopStreams();
-            acquire().then(readyState, failed);
+            begin().catch(failed);
         }
         function buildBar() {
             bar.innerHTML = "";
@@ -289,13 +320,14 @@
         function review(dur, mime) {
             cancelAnimationFrame(st.raf);
             view.innerHTML = "";
+            st.fit = null;
             var url = URL.createObjectURL(st.blobs[0]);
             var el = kind === "audio" ? RS.el("audio", { src: url, controls: true, style: { width: "70%" } }) : RS.el("video", { src: url, controls: true, playsinline: true });
             view.appendChild(el);
             bar.innerHTML = "";
             bar.appendChild(RS.el("div", { class: "rec-timer", html: "<span>" + RS.fmtClock(dur) + "</span>" }));
             var retake = RS.el("button", { class: "btn secondary", html: RS.icon("reset") + "Retake recording" });
-            retake.addEventListener("click", function () { URL.revokeObjectURL(url); st.blobs = null; acquire().then(readyState, failed); });
+            retake.addEventListener("click", function () { URL.revokeObjectURL(url); st.blobs = null; begin().catch(failed); });
             var save = RS.el("button", { class: "btn primary", html: RS.icon("check") + "Save and edit" });
             save.addEventListener("click", function () { URL.revokeObjectURL(url); saveRecording(mime); modal.close(); });
             bar.appendChild(retake);
@@ -325,7 +357,7 @@
                     var side = ar > 1 ? (1 - 1 / ar) / 2 : 0;
                     it.transform.crop = { l: side, t: 0, r: side, b: 0 };
                     var h = 0.3, w = h * pr.height / pr.width;
-                    Object.assign(it.transform, { w: w, h: h, x: 1 - 0.03 - w / 2, y: 1 - 0.05 - h / 2, auto: false });
+                    Object.assign(it.transform, { w: w, h: h, x: 1 - 0.03 - w / 2, y: 1 - 0.05 - h / 2, radius: 0.5, auto: false });
                     it.volume = 0;
                     it.trackId = RS.P.newTrack("visual", "top").id;
                     pr.items.push(it);
@@ -343,6 +375,8 @@
             if (st.ac) { st.ac.close(); st.ac = null; }
         }
         function cleanup() {
+            if (ro) { ro.disconnect(); }
+            st.fit = null;
             if (st.recording) { st.recording = false; clearInterval(st.timer); st.recorders.forEach(function (r) { try { r.stop(); } catch (e) { /* stopped */ } }); }
             stopStreams();
         }

@@ -180,7 +180,8 @@
             if (!RS.P.hasAudio(it) || scheduled[it.id]) { return; }
             if (t >= it.start + it.duration) { scheduled[it.id] = true; return; }
             var buf = bufferFor(it);
-            if (!buf) { PL.ensureAudio(it); return; }
+            //A clip without a sound track (the camera half of a screen and camera recording) fails to decode: nothing to play
+            if (!buf) { PL.ensureAudio(it).catch(function () { /* no sound track */ }); return; }
             var tr = RS.P.track(it.trackId);
             var s = PL.scheduleItem(ac, out(), it, t, now, buf, tr && tr.muted);
             scheduled[it.id] = true;

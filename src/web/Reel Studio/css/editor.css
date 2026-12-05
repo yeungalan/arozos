@@ -610,8 +610,11 @@ input[type=range].range::-moz-range-thumb { width: 12px; height: 12px; border-ra
 .rec-dialog { display: flex; flex-direction: column; height: min(640px, calc(100vh - 120px)); }
 .rec-view { flex: 1; min-height: 0; position: relative; background: #2a2833; border-radius: 6px; overflow: hidden; display: flex; align-items: center; justify-content: center; }
 .rec-view video { max-width: 100%; max-height: 100%; display: block; }
-.rec-view .cam-bubble { position: absolute; right: 16px; bottom: 16px; width: 22%; aspect-ratio: 1 / 1; border-radius: 50%; overflow: hidden; border: 3px solid #fff; background: #000; }
-.rec-view .cam-bubble video { width: 100%; height: 100%; object-fit: cover; max-height: none; }
+/* The preview frame has the video's aspect ratio (sized in record.js), so overlays laid out in % of it land where they will in the recording */
+.rec-frame { position: relative; flex: none; overflow: hidden; }
+.rec-frame > video { width: 100%; height: 100%; max-width: none; max-height: none; object-fit: contain; }
+.rec-frame .cam-bubble { position: absolute; right: 3%; bottom: 5%; height: 30%; aspect-ratio: 1 / 1; border-radius: 50%; overflow: hidden; background: #000; box-shadow: 0 2px 12px rgba(0, 0, 0, 0.35); }
+.rec-frame .cam-bubble video { width: 100%; height: 100%; max-width: none; max-height: none; object-fit: cover; }
 .rec-allow { text-align: center; max-width: 420px; padding: 20px; }
 .rec-allow .circle { width: 96px; height: 96px; border-radius: 50%; background: #e9e7f0; margin: 0 auto 18px; display: flex; align-items: center; justify-content: center; }
 .rec-allow h3 { font-size: 20px; margin: 0 0 8px; }

@@ -76,6 +76,11 @@
             else { ctx.rect(-dw / 2, dh / 2 - dh * L.maskP, dw, dh * L.maskP); }
             ctx.clip();
         }
+        if (L.radius > 0) {
+            ctx.beginPath();
+            RS.gen.roundRect(ctx, -dw / 2, -dh / 2, dw, dh, Math.min(L.radius, 0.5) * Math.min(dw, dh));
+            ctx.clip();
+        }
         try { ctx.drawImage(L.src, sx, sy, Math.max(1, sw), Math.max(1, sh), -dw / 2, -dh / 2, dw, dh); } catch (e) { /* source not ready */ }
         ctx.restore();
         if (c.overlay && c.overlay[3] > 0) {
@@ -84,6 +89,7 @@
             ctx.globalCompositeOperation = "source-atop";
             ctx.fillStyle = "rgb(" + c.overlay.slice(0, 3).map(function (v) { return Math.round(v * 255); }).join(",") + ")";
             ctx.translate(L.cx, L.cy); ctx.rotate(L.rot || 0);
+            if (L.radius > 0) { ctx.beginPath(); RS.gen.roundRect(ctx, -L.w / 2, -L.h / 2, L.w, L.h, Math.min(L.radius, 0.5) * Math.min(L.w, L.h)); ctx.clip(); }
             ctx.fillRect(-L.w / 2, -L.h / 2, L.w, L.h);
             ctx.restore();
         }
@@ -604,6 +610,7 @@
             rot: (tf.rot || 0) * PI / 180 + a.rot,
             flipH: !!tf.flipH, flipV: !!tf.flipV,
             crop: crop,
+            radius: it.type === "video" || it.type === "image" ? tf.radius || 0 : 0,
             opacity: (it.opacity === undefined ? 1 : it.opacity) * a.opacity,
             blend: it.blend || "Normal",
             time: lt, dur: it.duration, seed: itemSeed(it),
@@ -616,7 +623,7 @@
         var out = [L];
         if (it.effect && it.effect.id === "blur-fill" && (it.type === "video" || it.type === "image")) {
             var cover = Math.max(W / sw, H / sh);
-            var B = Object.assign({}, L, { cx: W / 2, cy: H / 2, w: sw * cover * 1.05, h: sh * cover * 1.05, rot: 0, crop: null, fx: { code: 13, intensity: 0.8 }, blend: "Normal" });
+            var B = Object.assign({}, L, { cx: W / 2, cy: H / 2, w: sw * cover * 1.05, h: sh * cover * 1.05, rot: 0, crop: null, radius: 0, fx: { code: 13, intensity: 0.8 }, blend: "Normal" });
             out.unshift(B);
         }
         return out;

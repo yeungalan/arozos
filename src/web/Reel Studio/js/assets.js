@@ -269,7 +269,9 @@
             return resp.arrayBuffer();
         }).then(function (ab) {
             return new Promise(function (resolve, reject) {
-                A.ctx().decodeAudioData(ab, resolve, reject);
+                //The promise form rejects as well as calling reject: handle it, or a file without sound reports an uncaught error
+                var q = A.ctx().decodeAudioData(ab, resolve, reject);
+                if (q && typeof q.catch === "function") { q.catch(function () { /* reported through reject */ }); }
             });
         }).then(function (buf) {
             r.buffer = buf;
