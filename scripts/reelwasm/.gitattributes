@@ -1,0 +1,3 @@
+# Keep the build wrappers runnable after a checkout on any OS
+*.sh  text eol=lf
+*.bat text eol=crlf

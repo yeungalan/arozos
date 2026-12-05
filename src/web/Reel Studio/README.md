@@ -39,7 +39,8 @@ silences* and timing-only captions), MP4 muxing, GIF encoding and speech
 synthesis run in `wasm/reelcore.wasm`, inside a Web Worker so the editor stays
 responsive. The sources and build script are in
 [`scripts/reelwasm/`](../../../scripts/reelwasm/); rebuild with
-`sh scripts/reelwasm/build.sh` after changing them.
+`go run ./cmd/build` in that folder (or `build.bat` on Windows, `build.sh`
+elsewhere) after changing them.
 
 ## Export
 

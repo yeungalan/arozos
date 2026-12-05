@@ -11,15 +11,35 @@ standard library. It is not part of the ArozOS binary.
 
 ## Build
 
+The build is a Go program (`cmd/build`), so it runs wherever Go 1.22 or
+newer is installed: Windows, macOS or Linux, with no shell or make needed.
+Pick whichever is handy:
+
+```bash
+cd scripts/reelwasm
+go run ./cmd/build
+```
+
+```bat
+scripts\reelwasm\build.bat
+```
+
 ```bash
 sh scripts/reelwasm/build.sh
 ```
 
-The script runs `go test ./...`, builds `cmd/reelcore` with `GOOS=js
-GOARCH=wasm` into the web app's `wasm/` folder, and copies the matching
-`wasm_exec.js` from the Go toolchain. Commit both files together: the glue file
-must come from the same Go version as the binary. Builds are reproducible
-(`-trimpath`), so rebuilding unchanged sources gives the same bytes.
+The two wrappers can be started from any folder and only run `go run
+./cmd/build` in this one; flags are passed on. `-skip-tests` builds without
+running the tests first, and `-out <folder>` writes somewhere other than
+`src/web/Reel Studio/wasm`.
+
+It runs `go test ./...` for the host, builds `cmd/reelcore` with `GOOS=js
+GOARCH=wasm` into the web app's `wasm/` folder, and copies `wasm_exec.js` from
+the same Go installation (`lib/wasm` since Go 1.24, `misc/wasm` before).
+Commit both files together: the glue file must come from the Go version that
+built the binary. The build uses `-trimpath` and `-buildvcs=false`, so the
+output depends only on the sources and the Go version: rebuilding unchanged
+sources on any operating system, at any commit, gives the same bytes.
 
 ## Packages
 
@@ -30,6 +50,7 @@ must come from the same Go version as the binary. Builds are reproducible
 | `gifenc` | Animated GIF encoder with median-cut palettes, optional Floyd-Steinberg dithering and LZW |
 | `tts` | Rule-based on-device speech synthesis (text normalisation, letter-to-sound rules, formant synthesis); `[pause 1.5s]` tags insert pauses |
 | `cmd/reelcore` | The `syscall/js` entry point (`main_js.go`, build-tagged `js && wasm`) that registers the global `ReelCore` object |
+| `cmd/build` | The portable build program described above (host only: it starts the `go` command) |
 
 ## Operations
 
