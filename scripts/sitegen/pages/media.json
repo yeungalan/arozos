@@ -133,10 +133,10 @@
           "apps": ["cinestudio"],
           "title": "Cine Studio",
           "text": {
-            "en": "Cut videos on a clean, minimal timeline.",
-            "zh-tw": "在簡潔的時間軸上剪輯影片。",
-            "zh-cn": "在简洁的时间轴上剪辑视频。",
-            "ja": "シンプルなタイムラインで動画を編集。"
+            "en": "Make videos in the browser: a multi-track timeline with text, transitions, effects and captions, screen and camera recording, and MP4 or GIF export.",
+            "zh-tw": "在瀏覽器中製作影片：多軌時間軸，可加入文字、轉場、特效與字幕，錄製螢幕與鏡頭，並匯出 MP4 或 GIF。",
+            "zh-cn": "在浏览器中制作视频：多轨时间轴，可加入文字、转场、特效与字幕，录制屏幕与摄像头，并导出 MP4 或 GIF。",
+            "ja": "ブラウザで動画を制作。マルチトラックのタイムラインでテキスト、トランジション、エフェクト、字幕を加え、画面やカメラを録画して MP4 や GIF で書き出せます。"
           }
         },
         {

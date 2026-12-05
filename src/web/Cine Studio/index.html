@@ -2,229 +2,140 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta http-equiv="X-UA-Compatible" content="IE=edge">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="apple-mobile-web-app-capable" content="yes">
     <title>Cine Studio</title>
-    <link rel="icon" href="img/module_icon.png">
+    <link rel="icon" href="img/logo.svg">
+    <link rel="stylesheet" href="css/editor.css">
     <script src="../script/jquery.min.js"></script>
     <script src="../script/ao_module.js"></script>
-    <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
-    <!-- ======================= Top bar ======================= -->
-    <div id="topbar">
-        <div class="tb-left">
-            <button class="tb-btn tb-menu" id="btn-open-menu" title="New, open and save projects">
-                <span></span><span class="tb-menu-label">Open</span><span data-icon="chevron-down" class="mini"></span>
-            </button>
-            <button class="tb-btn tb-menu" id="btn-edit-menu" title="Edit the project">
-                <span></span><span class="tb-menu-label">Edit</span><span data-icon="chevron-down" class="mini"></span>
-            </button>
-        </div>
-        <div class="tb-center">
-            <button id="project-name-btn" title="Rename project">
-                <span id="project-name">My Project</span>
-            </button>
-        </div>
-        <div class="tb-right">
-            <button class="tb-btn" id="btn-toggle-inspector" title="Toggle inspector">
-                <span data-icon="panel-right"></span>
-            </button>
-            <button class="tb-btn" id="btn-share" title="Share / open export folder">
-                <span data-icon="share"></span>
-            </button>
-            <div id="export-split">
-                <button id="btn-export" title="Export video">
-                    <span data-icon="export-up"></span><span>Export</span>
-                </button>
-                <button id="btn-export-menu" title="Export options">
-                    <span data-icon="chevron-down" class="mini"></span>
-                </button>
-            </div>
-        </div>
-    </div>
+<div id="app">
+    <header id="topbar">
+        <button class="icon-btn" id="btnApps" data-icon="apps" data-tip="Your projects" data-tip-pos="bottom" aria-label="Your projects"></button>
+        <div class="brand"><img src="img/logo.svg" alt=""><span>Cine Studio</span></div>
+        <button class="proj-name" id="projectName" data-tip="Project name" data-tip-pos="bottom" aria-label="Project name"><span id="projectNameText">My video</span><span data-icon="caret-down"></span></button>
+        <span class="icon-btn" id="cloudStatus" data-icon="cloud-off" data-tip="Not saved yet" data-tip-pos="bottom" tabindex="0"></span>
+        <div class="spacer"></div>
+        <button class="top-pill" id="btnShortcuts" data-tip="Keyboard shortcuts" data-keys="CTRL + /" data-tip-pos="bottom"><span data-icon="keyboard"></span><span>Keyboard shortcuts</span></button>
+        <button class="icon-btn" id="btnOpenProject" data-icon="link" data-tip="Open or share a project" data-tip-pos="bottom" aria-label="Open or share a project"></button>
+        <button class="icon-btn" id="btnSettings" data-icon="gear" data-tip="Settings" data-tip-pos="bottom" aria-label="Settings"></button>
+        <button class="icon-btn" id="btnHelp" data-icon="help" data-tip="Help" data-tip-pos="bottom" aria-label="Help"></button>
+        <div id="avatar" data-tip="Account" data-tip-pos="bottom"></div>
+    </header>
 
-    <!-- ======================= Upper workspace ======================= -->
     <div id="workspace">
-        <!-- Left navigation rail -->
-        <div id="navrail">
-            <div class="nav-items">
-                <button class="nav-item active" data-nav="media"><span data-icon="nav-media"></span><label>Media</label></button>
-                <button class="nav-item" data-nav="audio"><span data-icon="nav-audio"></span><label>Audio</label></button>
-                <button class="nav-item" data-nav="titles"><span data-icon="nav-titles"></span><label>Titles</label></button>
-                <button class="nav-item" data-nav="transitions"><span data-icon="nav-transitions"></span><label>Transitions</label></button>
-                <button class="nav-item" data-nav="effects"><span data-icon="nav-effects"></span><label>Effects</label></button>
-                <button class="nav-item" data-nav="elements"><span data-icon="nav-elements"></span><label>Elements</label></button>
-                <button class="nav-item" data-nav="text"><span data-icon="nav-text"></span><label>Text</label></button>
-                <button class="nav-item" data-nav="filters"><span data-icon="nav-filters"></span><label>Filters</label></button>
-                <button class="nav-item" data-nav="libraries"><span data-icon="nav-libraries"></span><label>Libraries</label></button>
-            </div>
-            <div class="nav-bottom">
-                <button class="nav-item" id="btn-settings" title="Project settings"><span data-icon="gear"></span></button>
-            </div>
-        </div>
+        <nav class="rail" id="leftRail" aria-label="Sidebar navigation">
+            <button class="rail-btn" data-panel="media" data-iconset="nav-media"><span class="ri"></span>My media</button>
+            <button class="rail-btn" data-panel="record" data-iconset="nav-record"><span class="ri"></span>Record &amp; create</button>
+            <button class="rail-btn" data-panel="library" data-iconset="nav-library"><span class="ri"></span>Content library</button>
+            <button class="rail-btn" data-panel="templates" data-iconset="nav-templates"><span class="ri"></span>Templates</button>
+            <button class="rail-btn" data-panel="text" data-iconset="nav-text"><span class="ri"></span>Text</button>
+            <button class="rail-btn" data-panel="transitions" data-iconset="nav-transitions"><span class="ri"></span>Transitions</button>
+        </nav>
 
-        <!-- Media bin -->
-        <div id="mediabin">
-            <div class="bin-header">
-                <div id="import-split">
-                    <button id="btn-import">Import</button>
-                    <button id="btn-import-menu"><span data-icon="chevron-down" class="mini"></span></button>
-                </div>
-                <div class="bin-header-right">
-                    <button class="bin-tool" id="btn-bin-filter" title="Filter"><span data-icon="funnel"></span></button>
-                    <button class="bin-tool" id="btn-bin-view" title="View"><span data-icon="list-view"></span></button>
-                </div>
+        <aside class="card" id="leftPanel">
+            <div class="panel-head">
+                <div class="panel-title" id="leftTitle">My media</div>
+                <button class="icon-btn sm" id="btnCollapseLeft" data-icon="panel-collapse" data-tip="Collapse sidebar" data-keys="CTRL + ALT + 2" aria-label="Collapse sidebar"></button>
             </div>
-            <div class="bin-subheader">
-                <button id="bin-kind-btn"><span id="bin-kind-label">All Clips</span><span data-icon="chevron-down" class="mini"></span></button>
-                <div class="bin-search">
-                    <span data-icon="search"></span>
-                    <input type="text" id="bin-search-input" placeholder="Search" autocomplete="off">
-                </div>
-            </div>
-            <div id="bin-grid"></div>
-            <div class="bin-footer"><span id="bin-count">0 items</span></div>
+            <div class="panel-body" id="leftBody"></div>
+        </aside>
 
-            <!-- Side panels swapped in by the nav rail -->
-            <div class="side-panel" id="panel-fx">
-                <div class="sp-title">Effects</div>
-                <div class="sp-hint">Click an effect to apply it to the selected clip</div>
-                <div class="sp-grid" id="fx-grid"></div>
+        <main class="card" id="mainCard">
+            <div id="toolbar">
+                <button class="icon-btn" id="btnUndo" data-icon="undo" data-tip="Undo" data-keys="CTRL + Z" aria-label="Undo"></button>
+                <button class="icon-btn" id="btnRedo" data-icon="redo" data-tip="Redo" data-keys="CTRL + Y" aria-label="Redo"></button>
+                <div id="toolbarCenter">
+                    <button class="tb-btn" id="btnSize" data-tip="Aspect ratio" data-keys="ALT + R"><span data-icon="size"></span><span>Size</span><span data-icon="chevron-down" data-icon-class="caret"></span></button>
+                    <button class="icon-btn sm" id="btnBackground" data-icon="background" data-tip="Background colour" aria-label="Background colour"></button>
+                    <button class="icon-btn sm" id="btnFitStage" data-icon="frame-fit" data-tip="Fit selected item to frame" aria-label="Fit to frame"></button>
+                </div>
+                <div class="spacer"></div>
+                <button class="btn secondary" id="btnShare" data-tip="Share" ><span data-icon="share-people"></span><span>Share</span><span data-icon="chevron-down" data-icon-class="sm"></span></button>
+                <button class="btn primary" id="btnExport" data-tip="Export video" data-keys="ALT + E"><span data-icon="export"></span><span>Export</span></button>
             </div>
-            <div class="side-panel" id="panel-titles">
-                <div class="sp-title">Titles</div>
-                <div class="sp-hint">Click a style to add a title at the playhead</div>
-                <div class="sp-grid" id="titles-grid"></div>
-            </div>
-            <div class="side-panel" id="panel-transitions">
-                <div class="sp-title">Transitions</div>
-                <div class="sp-hint">Click to apply to the selected clip; it blends from the previous clip on the same track</div>
-                <div class="sp-grid" id="transitions-grid"></div>
-            </div>
-            <div class="side-panel" id="panel-elements">
-                <div class="sp-title">Elements</div>
-                <div class="sp-hint">Solid and gradient backgrounds for titles and overlays</div>
-                <div class="sp-grid" id="elements-grid"></div>
-            </div>
-            <div class="side-panel" id="panel-filters">
-                <div class="sp-title">Filters</div>
-                <div class="sp-hint">Click a look to apply it to the selected clip</div>
-                <div class="sp-grid" id="filters-grid"></div>
-            </div>
-            <div class="side-panel" id="panel-libraries">
-                <div class="sp-title">Libraries</div>
-                <div class="sp-hint">Projects saved in Cine Studio/Projects</div>
-                <div id="libraries-list"></div>
-            </div>
-        </div>
 
-        <!-- Preview player -->
-        <div id="preview">
-            <div id="preview-stage">
-                <div id="canvas-wrap">
-                    <canvas id="preview-canvas" width="1920" height="1080"></canvas>
-                    <canvas id="preview-overlay"></canvas>
+            <div id="stageWrap">
+                <div id="stage" tabindex="0" aria-label="Stage">
+                    <canvas id="stageCanvas"></canvas>
+                    <div id="stageEmpty"></div>
+                    <div id="stageOverlay"></div>
                 </div>
-                <div id="preview-empty">
-                    <span data-icon="nav-media" class="big"></span>
-                    <p>Import media and drag it to the timeline</p>
-                </div>
+                <button class="icon-btn stage-corner" id="btnFullscreen" data-icon="fullscreen" data-tip="Full screen preview" aria-label="Full screen preview"></button>
             </div>
-            <div id="preview-bar">
-                <div class="pb-left">
-                    <span id="tc-current">00:00:00:00</span>
-                    <span class="tc-sep">/</span>
-                    <span id="tc-total">00:00:00:00</span>
-                </div>
-                <div class="pb-center">
-                    <button class="pb-btn" id="btn-prev-edit" title="Previous edit point"><span data-icon="skip-back"></span></button>
-                    <button class="pb-btn play" id="btn-play" title="Play / Pause (Space)"><span data-icon="play" id="play-icon"></span></button>
-                    <button class="pb-btn" id="btn-next-edit" title="Next edit point"><span data-icon="skip-fwd"></span></button>
-                    <button class="pb-btn" id="btn-loop" title="Loop playback"><span data-icon="loop"></span></button>
-                </div>
-                <div class="pb-right">
-                    <button class="pb-btn wide" id="btn-preview-zoom"><span id="preview-zoom-label">Fit</span><span data-icon="chevron-down" class="mini"></span></button>
-                    <button class="pb-btn" id="btn-safe-area" title="Toggle safe area"><span data-icon="display"></span></button>
-                    <button class="pb-btn" id="btn-fullscreen" title="Fullscreen preview"><span data-icon="fullscreen"></span></button>
-                </div>
-            </div>
-        </div>
 
-        <!-- Inspector -->
-        <div id="inspector">
-            <div id="inspector-tabs">
-                <button class="itab active" data-itab="video">Video</button>
-                <button class="itab" data-itab="audio">Audio</button>
-                <button class="itab" data-itab="effects">Effects</button>
-                <button class="itab" data-itab="transition">Transition</button>
+            <div id="tlResizer" title="Drag to resize the timeline"></div>
+            <section id="timelineWrap" aria-label="Timeline">
+                <div id="playbar">
+                    <div class="pb-left">
+                        <button class="icon-btn" id="btnMagic" data-icon="magic" data-tip="Smart tools" aria-label="Smart tools"></button>
+                        <button class="icon-btn" id="btnSplit" data-icon="scissors" data-tip="Split" data-keys="S" aria-label="Split"></button>
+                        <button class="icon-btn" id="btnDeleteSel" data-icon="trash" data-tip="Delete" data-keys="DEL" aria-label="Delete"></button>
+                    </div>
+                    <div class="pb-center">
+                        <button class="icon-btn" id="btnToStart" data-icon="skip-start" data-tip="Seek to start" data-keys="CTRL + ←" aria-label="Seek to start"></button>
+                        <button class="icon-btn" id="btnBack5" data-icon="back5" data-tip="Back 5 seconds" aria-label="Back 5 seconds"></button>
+                        <button class="icon-btn" id="btnFwd5" data-icon="fwd5" data-tip="Forward 5 seconds" aria-label="Forward 5 seconds"></button>
+                        <button id="btnPlay" data-tip="Play" data-keys="SPACE" aria-label="Play"></button>
+                        <div id="timeLabel">0:00.00 <span class="total">/ 0:00.00</span></div>
+                    </div>
+                    <div class="pb-right">
+                        <button class="icon-btn" id="btnSnap" data-icon="magnet" data-tip="Snapping" aria-label="Snapping"></button>
+                    </div>
+                </div>
+                <div id="tlBody">
+                    <div id="tlScroll" tabindex="0" aria-label="Timeline tracks">
+                        <div id="tlContent">
+                            <div id="ruler"><canvas id="rulerCanvas"></canvas><div id="selBand"><span></span></div><div id="rulerHover"></div></div>
+                            <div id="tracks"></div>
+                            <div id="playhead"><div class="knob"></div></div>
+                            <div id="snapLine"></div>
+                            <div id="marquee"></div>
+                        </div>
+                    </div>
+                    <div id="tlZoom">
+                        <button class="icon-btn" id="btnZoomOut" data-icon="zoom-out" data-tip="Zoom out" data-keys="CTRL + -" aria-label="Zoom out"></button>
+                        <button class="icon-btn" id="btnZoomIn" data-icon="zoom-in" data-tip="Zoom in" data-keys="CTRL + =" aria-label="Zoom in"></button>
+                        <button class="icon-btn" id="btnZoomFit" data-icon="zoom-fit" data-tip="Zoom to fit" data-keys="CTRL + 0" aria-label="Zoom to fit"></button>
+                        <button class="icon-btn" id="btnTimelineToggle" data-icon="timeline-toggle" data-tip="Collapse timeline" data-keys="CTRL + ALT + 3" aria-label="Collapse timeline"></button>
+                    </div>
+                    <div id="tlDrop">Drop to add to your timeline</div>
+                </div>
+            </section>
+        </main>
+
+        <aside class="card collapsed" id="rightPanel">
+            <div class="panel-head">
+                <div class="panel-title" id="rightTitle">Captions</div>
+                <button class="icon-btn sm" id="btnCollapseRight" data-icon="panel-collapse-right" data-tip="Collapse property panel" aria-label="Collapse property panel"></button>
             </div>
-            <div id="inspector-body"></div>
-        </div>
+            <div class="panel-body" id="rightBody"></div>
+        </aside>
+        <nav class="rail" id="rightRail" aria-label="Property panel"></nav>
     </div>
+</div>
+<div id="toasts"></div>
+<input type="file" id="fileInput" multiple accept="video/*,audio/*,image/*,.psd,.psb,.ora,.asproj" class="hidden">
 
-    <!-- ======================= Timeline toolbar ======================= -->
-    <div id="tl-toolbar">
-        <div class="tlt-left">
-            <button class="tlt-btn active" id="tool-select" title="Selection tool (V)"><span data-icon="cursor"></span></button>
-            <button class="tlt-btn" id="tool-blade" title="Blade tool (B)"><span data-icon="blade"></span></button>
-            <button class="tlt-btn" id="tool-crop" title="Crop"><span data-icon="crop"></span></button>
-            <button class="tlt-btn" id="tool-text" title="Text"><span data-icon="nav-text"></span></button>
-            <button class="tlt-btn" id="tool-audio" title="Audio mixer"><span data-icon="waveform"></span></button>
-            <span class="tlt-sep"></span>
-            <button class="tlt-btn active" id="btn-snap" title="Toggle snapping"><span data-icon="magnet"></span></button>
-            <button class="tlt-btn" id="btn-marker" title="Add / remove marker at playhead (M)"><span data-icon="marker"></span></button>
-        </div>
-        <div class="tlt-right">
-            <button class="tlt-btn" id="btn-undo" title="Undo (Ctrl+Z)"><span data-icon="undo"></span></button>
-            <button class="tlt-btn" id="btn-redo" title="Redo (Ctrl+Shift+Z)"><span data-icon="redo"></span></button>
-            <button class="tlt-btn" id="btn-delete-clip" title="Delete selected clip (Del)"><span data-icon="trash"></span></button>
-            <button class="tlt-btn" id="btn-split-clip" title="Split at playhead (S)"><span data-icon="sliders"></span></button>
-            <span class="tlt-sep"></span>
-            <button class="tlt-btn" id="btn-zoom-out" title="Zoom out"><span data-icon="minus"></span></button>
-            <input type="range" id="tl-zoom" min="4" max="200" value="40" title="Timeline zoom">
-            <button class="tlt-btn" id="btn-zoom-in" title="Zoom in"><span data-icon="plus"></span></button>
-            <button class="tlt-btn" id="btn-add-track" title="Add track"><span data-icon="plus-square"></span></button>
-        </div>
-    </div>
-
-    <!-- ======================= Timeline ======================= -->
-    <div id="timeline">
-        <div id="tl-headers">
-            <div id="tl-corner"></div>
-            <div id="tl-track-headers"></div>
-        </div>
-        <div id="tl-scroll">
-            <div id="tl-content">
-                <canvas id="tl-ruler"></canvas>
-                <div id="tl-tracks"></div>
-                <div id="tl-playhead"><div class="ph-handle"></div><div class="ph-line"></div></div>
-            </div>
-        </div>
-    </div>
-
-    <!-- Hidden helpers -->
-    <input type="file" id="local-file-input" multiple accept="video/*,audio/*,image/*,.psd,.psb,.ora,.asproj" style="display:none;">
-    <div id="element-pool" style="display:none;"></div>
-    <div id="toast-holder"></div>
-    <div id="modal-holder"></div>
-    <div id="menu-holder"></div>
-
-    <script src="js/icons.js"></script>
-    <script src="js/ui.js"></script>
-    <script src="js/main.js"></script>
-    <script src="js/media.js"></script>
-    <script src="js/effects.js"></script>
-    <script src="js/titles.js"></script>
-    <script src="js/transitions.js"></script>
-    <script src="js/panels.js"></script>
-    <script src="js/session.js"></script>
-    <script src="js/player.js"></script>
-    <script src="js/previewctl.js"></script>
-    <script src="js/timeline.js"></script>
-    <script src="js/inspector.js"></script>
-    <script src="js/fileio.js"></script>
-    <script src="js/exporter.js"></script>
-    <script src="js/boot.js"></script>
+<script src="js/core.js"></script>
+<script src="js/data.js"></script>
+<script src="js/project.js"></script>
+<script src="js/legacy.js"></script>
+<script src="js/assets.js"></script>
+<script src="js/gen.js"></script>
+<script src="js/gl.js"></script>
+<script src="js/render.js"></script>
+<script src="js/playback.js"></script>
+<script src="js/stage.js"></script>
+<script src="js/timeline.js"></script>
+<script src="js/panels.js"></script>
+<script src="js/props.js"></script>
+<script src="js/record.js"></script>
+<script src="js/captions.js"></script>
+<script src="js/exporter.js"></script>
+<script src="js/shortcuts.js"></script>
+<script src="js/app.js"></script>
 </body>
 </html>

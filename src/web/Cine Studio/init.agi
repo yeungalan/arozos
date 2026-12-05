@@ -1,27 +1,29 @@
 /*
-	Cine Studio - Premiere-like video editor for ArozOS
+	Cine Studio - browser based video editor for ArozOS
 	Module registration script
+
+	.cine is the project file (the first Cine Studio's projects open too);
+	.reel files saved under the editor's earlier name still open.
 
 	Do not call any user / filepath functions in this script.
 */
 
-//Define the launchInfo for the module
 var moduleLaunchInfo = {
 	Name: "Cine Studio",
-	Desc: "Minimalistic timeline video editor",
+	Desc: "Make videos in the browser: timeline editing, text, shapes, effects, transitions, recording and export",
 	Group: "Media",
 	IconPath: "Cine Studio/img/module_icon.png",
 	Version: "1.0",
 	StartDir: "Cine Studio/index.html",
 	SupportFW: true,
 	LaunchFWDir: "Cine Studio/index.html",
-	SupportEmb: false,
-	InitFWSize: [1280, 850],
-	SupportedExt: [".cine", ".asproj"]
+	SupportEmb: true,
+	LaunchEmb: "Cine Studio/index.html",
+	InitFWSize: [1440, 860],
+	InitEmbSize: [1440, 860],
+	SupportedExt: [".cine", ".reel"]
 }
 
-//Register the module
 registerModule(JSON.stringify(moduleLaunchInfo));
-
-//Register a custom icon for .cine project files
 registerExtensionIcon(".cine", "img/file_icon.png");
+registerExtensionIcon(".reel", "img/file_icon.png");
